@@ -135,4 +135,4 @@ worth a test is kept out of Android classes so a JVM test reaches it: `coalesceT
 `Touch.kt`, `Transfers.freeName`, the encoder's settings in `ScreenShareService`'s companion,
 `CameraShare.fitSize` and `rateRange`, `cameraCastActions`,
 `remoteEdit`. Most of the app is services and Compose screens a JVM test cannot drive, so a
-change there is still checked on the phone and recorded on the issue.
+change there is still checked on the phone and recorded on the pull request.

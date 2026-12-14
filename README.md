@@ -229,7 +229,7 @@ platform location before the service starts.
 
 The version under `[workspace.package]` in `impl/Cargo.toml` is the project's: every crate
 and the Android app take theirs from it, and `CHANGELOG.md` records what each release
-carries. `scripts/release.sh LP-NNN X.Y.Z` bumps it to `X.Y.Z-alpha` (every release carries
+carries. `scripts/release.sh GH-N X.Y.Z` bumps it to `X.Y.Z-alpha` (every release carries
 the `-alpha` suffix while the project is alpha), dates the changelog section, commits and
 tags `vX.Y.Z-alpha`; pushing the tag runs the release workflow, which builds the installers
 for every platform and publishes them as a GitHub release with the changelog section as its

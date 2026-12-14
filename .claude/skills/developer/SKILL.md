@@ -1,15 +1,15 @@
 ---
 name: developer
-description: USE when implementing features or fixing bugs in the Rust workspace or the Android app. Enforces the ticket-first workflow, test-first discipline, the check order and the project's test shapes.
+description: USE when implementing features or fixing bugs in the Rust workspace or the Android app. Enforces the issue-first workflow, test-first discipline, the check order and the project's test shapes.
 ---
 
 # Developer
 
 ## Before touching anything
 
-- Every change has a ticket in Alba (`LP`), taken (assigned, In Progress) before the first edit;
-  a recent ticket whose work needs a change is reopened rather than duplicated. CLAUDE.md
-  "Working tickets" is the rule; this skill does not restate it.
+- Every change has a GitHub issue, taken (assigned with `gh issue edit N --add-assignee @me`)
+  before the first edit; a recent issue whose work needs a change is reopened rather than
+  duplicated. CLAUDE.md "Working issues" is the rule; this skill does not restate it.
 - Read the milestone plan the work belongs to (`docs/milestones/NN-*.md`) and the
   `NN-implementation-decisions.md` beside it. A non-protocol choice made while implementing is
   recorded there, in the same commit.

@@ -1,0 +1,18 @@
+# LP ticket keys
+
+Until 14 December 2026 the project's work was tracked in an Alba Ticket project with the key
+`LP`, so older commit messages, code comments, ADRs, milestone plans, security audits and
+changelog entries name work as `LP-NNN`. Those references stay as they are. The tracker is
+private, so a key cannot be looked up there; the commits that name it can be listed with
+`git log --grep 'LP-NNN\b'`, and the plans and audits record what each one decided.
+
+Since then the work is tracked in
+[GitHub issues](https://github.com/garth/ligature-protocol/issues), and commits name their
+issue as `GH-N` (`CONTRIBUTING.md`).
+
+## Open tickets moved to issues
+
+The tickets still open on 14 December 2026 were copied to issues, each ending with
+"Migrated from LP-NNN". Tickets already done or closed were not copied.
+
+<!-- The table is filled in once the issues exist. -->

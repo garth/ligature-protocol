@@ -6,7 +6,8 @@ description: USE when updating Rust crates, the Rust toolchain, the Android Grad
 # Update Dependencies
 
 Follow the phases in order and do not skip verification. Never commit unless the user asks;
-the commit names its ticket (`LP-NNN Update dependencies`), so ask for the key. Crate
+the commit names its issue (`GH-N Update dependencies`), so ask for the number or raise
+the issue. Crate
 versions are pinned by `Cargo.lock` and "bumps are deliberate commits of their own"
 (`impl/Cargo.toml`), so a dependency update is its own commit, apart from feature work.
 
@@ -76,7 +77,7 @@ them before anything else.
 ## Phase 4: Android
 
 1. **Gradle plugins and libraries**: edit `libs.versions.toml`. A major of the Android
-   Gradle plugin, Gradle, the NDK or `compileSdk` is its own ticket with the migration read
+   Gradle plugin, Gradle, the NDK or `compileSdk` is its own issue with the migration read
    first (LP-130 holds the current set). AGP, Kotlin and the Compose
    compiler move together (the Kotlin Compose plugin version equals Kotlin's); the Compose
    BOM sets the Compose libraries. Read the AGP release notes for the Gradle version it

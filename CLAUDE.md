@@ -387,19 +387,15 @@ plans and the changelog as they are, and `docs/lp-tickets.md` says how they map 
   `main`. Its description says what changed, how it was checked and what was not. Two
   unrelated changes are two pull requests; a pull request may hold several commits when the
   work needs them, such as a correction after review.
-- **An issue is optional.** Raise one (`gh issue create --title ... --body-file ...
-  --label ...`, labelled `claude` when Claude raised it) for work that is not done at once:
-  a bug found on the way, deferred or planned work, a milestone's epic and its tasks (as
-  sub-issues). Its body says where the change goes and how it is checked. Be conservative:
-  when an open issue already covers the work, use it rather than raising another.
+- **An issue is optional.** Raise one (`gh issue create --title ... --body-file ...`) for
+  work that is not done at once: a bug found on the way, deferred or planned work, a
+  milestone's epic and its tasks (as sub-issues). Its body says where the change goes and
+  how it is checked. Be conservative: when an open issue already covers the work, use it
+  rather than raising another.
 - **A change that relates to an issue names it in the standard `#N` form**, in the commit
   body or the pull request description: `Fixes #7` when merging finishes the issue, so
   GitHub closes it, and `Refs #7` when it does not. Commit subjects carry no issue prefix.
   Commit messages carry no attribution trailer (no `Co-Authored-By` line).
-- **Labels** say what an issue is: `epic`, `bug` or `task`; `milestone-N` for a milestone's
-  work; `deferred` for work waiting on something named in the body; `security`, `android`,
-  `dependencies` and `protocol` by area; `needs-device-run` while only a run with the real
-  devices is left; `claude` when Claude raised it. `gh label list` shows them all.
 - **Assign an issue when taking it** (`gh issue edit N --add-assignee @me`), so an assigned
   open issue reads as work in progress; pausing it unassigns it with a comment saying why.
 - **`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`

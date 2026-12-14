@@ -1,6 +1,5 @@
 name: Protocol change
 description: A change to the specification, a schema, the wire format or an architecture decision.
-labels: ["protocol"]
 body:
   - type: markdown
     attributes:

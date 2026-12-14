@@ -17,10 +17,9 @@ threat-model critique and findings against the
 ## Issues
 
 Work is tracked in [GitHub issues](https://github.com/garth/ligature-protocol/issues). Use
-the templates: a bug report, a feature request, or a proposed protocol change. Labels mark
-the kind of issue (`bug`, `task`, `epic`), its area (`protocol`, `android`, `security`,
-`dependencies`) and its milestone (`milestone-N`). A suspected vulnerability is never an
-issue: report it privately as [`SECURITY.md`](SECURITY.md) describes.
+the templates: a bug report, a feature request, or a proposed protocol change. A suspected
+vulnerability is never an issue: report it privately as [`SECURITY.md`](SECURITY.md)
+describes.
 
 Older commits, code comments, ADRs and milestone plans name work by `LP-NNN` keys from the
 project's earlier tracker. [`docs/lp-tickets.md`](docs/lp-tickets.md) says how those keys

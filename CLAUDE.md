@@ -135,7 +135,7 @@ The reference implementation is Rust and is also the production implementation
 - `docs/adr/`: Nygard-format ADRs (Context / Decision / Consequences). Superseded ones
   live in `docs/adr/superseded/`.
 - `docs/glossary.md`, `docs/prior-art.md`, and `docs/lp-tickets.md` (the old tracker's `LP-NNN`
-  keys and the issues the open ones became).
+  keys, and how to find the issues the open ones became).
 - `docs/guide/`: the user guide, one page per topic (install, first steps, clipboard,
   notifications, files, input, screens, cameras, devices, upgrade and uninstall,
   troubleshooting), written for people
@@ -381,7 +381,7 @@ GitHub issues. Everything in an issue or a pull request is public, so neither na
 customer, private URL, credential or personal detail, and a suspected vulnerability goes to
 a security advisory instead (`SECURITY.md`). Until 14 December 2026 the work was tracked in
 Alba Ticket under keys `LP-NNN`; those keys stay in commit messages, code comments, ADRs,
-plans and the changelog as they are, and `docs/lp-tickets.md` says how they map to issues.
+plans and the changelog as they are, and `docs/lp-tickets.md` explains them.
 
 - **Every change is a pull request** from its own branch against `main`, never a push to
   `main`. Its description says what changed, how it was checked and what was not. Two

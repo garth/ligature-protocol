@@ -22,8 +22,8 @@ vulnerability is never an issue: report it privately as [`SECURITY.md`](SECURITY
 describes.
 
 Older commits, code comments, ADRs and milestone plans name work by `LP-NNN` keys from the
-project's earlier tracker. [`docs/lp-tickets.md`](docs/lp-tickets.md) says how those keys
-map to issues.
+project's earlier tracker. [`docs/lp-tickets.md`](docs/lp-tickets.md) explains them and
+how to find the issues the open ones became.
 
 ## Commits and pull requests
 

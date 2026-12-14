@@ -12,7 +12,6 @@ Since then every change goes through a pull request, and work to be done is trac
 
 ## Open tickets moved to issues
 
-The tickets still open on 14 December 2026 were copied to issues, each ending with
-"Migrated from LP-NNN". Tickets already done or closed were not copied.
-
-<!-- The table is filled in once the issues exist. -->
+The tickets still open on 14 December 2026 that were still relevant were copied to issues.
+Each issue's description ends with "Migrated from LP-NNN", so searching the issues for a
+key finds the issue that carries it on. Tickets already done or closed were not copied.

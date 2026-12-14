@@ -8,7 +8,7 @@
         return;
     }
     const dark = /\b(coal|navy|ayu)\b/.test(document.documentElement.className);
-    import("https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.esm.min.mjs")
+    import("https://cdn.jsdelivr.net/npm/mermaid@11.17.2/dist/mermaid.esm.min.mjs")
         .then(({ default: mermaid }) => {
             for (const code of blocks) {
                 const diagram = document.createElement("pre");

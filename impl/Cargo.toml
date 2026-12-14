@@ -46,13 +46,13 @@ hex = "0.4"
 base64 = { version = "0.23", default-features = false, features = ["std"] }
 time = { version = "0.3", features = ["std", "formatting", "parsing", "serde-well-known", "macros"] }
 tokio = { version = "1.53", features = ["rt-multi-thread", "net", "sync", "time", "macros", "fs", "io-util", "signal"] }
-rusqlite = { version = "0.43", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 
 # Networking and discovery (LP-28). ring is the rustls provider on both platforms;
 # no platform verifier, since peers are verified as raw public keys.
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring", "log"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging"] }
-mdns-sd = "0.22"
+mdns-sd = "0.23"
 if-addrs = "0.15"
 
 # The daemon, the CLI and the Android library: the daemon's own crates, logging,
@@ -63,11 +63,13 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 clap = { version = "4.6", features = ["derive", "env"] }
 gethostname = "1"
-qrcode = { version = "0.14", default-features = false }
+qrcode = { version = "0.15", default-features = false }
 # lpctl upgrade (LP-140, ADR 0042): the releases API and the download over
 # rustls with the Mozilla roots (no gzip, no platform verifier), the checksum
-# file's minisign signature, and the version comparison.
-ureq = { version = "3.5", default-features = false, features = ["rustls"] }
+# file's minisign signature, and the version comparison. ureq's own rustls
+# feature brings aws-lc-rs since 3.6, so lpctl hands it
+# lp-crypto's ring provider.
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 minisign-verify = "0.3"
 semver = "1.0"
 
@@ -75,7 +77,7 @@ semver = "1.0"
 tempfile = "3"
 # blake2: minisign prehashes with BLAKE2b-512, so a test can sign as minisign does.
 blake2 = "0.11"
-jsonschema = { version = "0.61", default-features = false }
+jsonschema = { version = "0.66", default-features = false }
 
 # Platform integration (LP-29). Clipboard, notification and pasteboard crates are
 # target-gated in ligatured; library crates never depend on them.

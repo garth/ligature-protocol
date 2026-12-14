@@ -76,7 +76,11 @@ fn pkcs8_der(key: &SigningKey) -> Vec<u8> {
 /// The crypto provider every session uses: rustls defaults over `ring`.
 #[must_use]
 pub fn provider() -> Arc<CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+    // rustls 0.23.48 deprecated ring's provider for lacking post-quantum key
+    // exchange. ring is ADR 0028's choice; changing provider needs an ADR.
+    #[allow(deprecated)]
+    let ring = rustls::crypto::ring::default_provider();
+    Arc::new(ring)
 }
 
 /// The device key as rustls signing material, with its SPKI as the one

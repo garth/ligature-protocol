@@ -6,9 +6,9 @@ changelog entries name work as `LP-NNN`. Those references stay as they are. The 
 private, so a key cannot be looked up there; the commits that name it can be listed with
 `git log --grep 'LP-NNN\b'`, and the plans and audits record what each one decided.
 
-Since then the work is tracked in
-[GitHub issues](https://github.com/garth/ligature-protocol/issues), and commits name their
-issue as `GH-N` (`CONTRIBUTING.md`).
+Since then every change goes through a pull request, and work to be done is tracked in
+[GitHub issues](https://github.com/garth/ligature-protocol/issues), named as `#N`
+(`CONTRIBUTING.md`).
 
 ## Open tickets moved to issues
 

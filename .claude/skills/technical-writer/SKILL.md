@@ -46,7 +46,7 @@ note; a milestone close updates the plan's status, the README, CLAUDE.md, chapte
   flowchart and one bullet per task, and risks; the plans from milestone 6 on close with
   "After this milestone".
 - **A changelog entry** is one sentence of what changed for the user, with the issue number in
-  parentheses (`(#123)`), under Added, Changed or Fixed.
+  parentheses (`(#123)`), or the pull request's when no issue covers it, under Added, Changed or Fixed.
 
 ## Writing conventions
 
@@ -55,8 +55,8 @@ note; a milestone close updates the plan's status, the README, CLAUDE.md, chapte
   names (`lpctl`, `maxBytes`) only where the reader has to go there.
 - Issues are named by number (`#117`) where a decision or a run is recorded; a commit is
   named only where a reader needs the exact tree (the audit report's header), since GitHub
-  lists on each issue the commits that name it. `LP-NNN` keys already in the text are the
-  old tracker's and stay as they are (`docs/lp-tickets.md`).
+  links each issue to the commits and pull requests that name it. `LP-NNN` keys already in
+  the text are the old tracker's and stay as they are (`docs/lp-tickets.md`).
 - Documentation describes the current design only.
 - A platform limit is always named, with its cause, where a reader would otherwise take
   the behaviour for the app's own choice (the Mac polls its pasteboard because macOS gives

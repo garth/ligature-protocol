@@ -1,15 +1,16 @@
 ---
 name: developer
-description: USE when implementing features or fixing bugs in the Rust workspace or the Android app. Enforces the issue-first workflow, test-first discipline, the check order and the project's test shapes.
+description: USE when implementing features or fixing bugs in the Rust workspace or the Android app. Enforces the pull-request workflow, test-first discipline, the check order and the project's test shapes.
 ---
 
 # Developer
 
 ## Before touching anything
 
-- Every change has a GitHub issue, taken (assigned with `gh issue edit N --add-assignee @me`)
-  before the first edit; a recent issue whose work needs a change is reopened rather than
-  duplicated. CLAUDE.md "Working issues" is the rule; this skill does not restate it.
+- Every change goes through a pull request from its own branch. When an issue covers the
+  work, assign it before the first edit and name it as `Fixes #N` or `Refs #N` in the commit
+  body or the pull request. CLAUDE.md "Working with pull requests and issues" is the rule;
+  this skill does not restate it.
 - Read the milestone plan the work belongs to (`docs/milestones/NN-*.md`) and the
   `NN-implementation-decisions.md` beside it. A non-protocol choice made while implementing is
   recorded there, in the same commit.

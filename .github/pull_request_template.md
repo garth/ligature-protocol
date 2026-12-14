@@ -1,7 +1,5 @@
 <!-- markdownlint-disable-file MD041 -->
-<!-- Title: the issue first, as in "GH-42 Bound the relay queue under a stalled peer". -->
-
-Fixes #<!-- issue number, or "Refs #N" when this does not finish the issue -->
+<!-- If this relates to an issue: "Fixes #N" when merging finishes it, "Refs #N" when not. -->
 
 ## What changed
 

@@ -6,8 +6,8 @@ description: USE when updating Rust crates, the Rust toolchain, the Android Grad
 # Update Dependencies
 
 Follow the phases in order and do not skip verification. Never commit unless the user asks;
-the commit names its issue (`GH-N Update dependencies`), so ask for the number or raise
-the issue. Crate
+the commit is `Update dependencies` on a branch of its own, and goes in through a pull
+request, with `Refs #N` in its description when an issue covers it. Crate
 versions are pinned by `Cargo.lock` and "bumps are deliberate commits of their own"
 (`impl/Cargo.toml`), so a dependency update is its own commit, apart from feature work.
 

@@ -28,20 +28,14 @@ map to issues.
 
 ## Commits and pull requests
 
-A commit names its issue first in the subject, as `GH-` and the issue number:
-
-```text
-GH-42 Bound the relay queue under a stalled peer
-```
-
-GitHub links `GH-42` to issue 42. A bare `#42` at the start of the subject is dropped as a
-comment when `git commit` opens an editor, so use the `GH-` form there. A pull request has
-the issue first in its title the same way, and its description says `Fixes #42` when
-merging it finishes the issue, or `Refs #42` when it does not. Keep each commit to one
-issue.
+Every change goes in through a pull request against `main`. When it relates to an issue,
+name the issue in the standard form, in the pull request description or the commit body:
+`Fixes #42` when merging it finishes the issue, so GitHub closes it, or `Refs #42` when it
+does not. A change does not need an issue first. Keep each pull request to one change.
 
 A change worth a release note gets a line under Unreleased in `CHANGELOG.md`, in the same
-commit, ending with its issue in parentheses: `(#42)`.
+pull request, ending with its issue in parentheses, `(#42)`, or the pull request's number
+when there is no issue.
 
 ## Development
 

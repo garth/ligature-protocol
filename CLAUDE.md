@@ -260,11 +260,11 @@ The reference implementation is Rust and is also the production implementation
   `CHANGELOG.md` section as notes.
 - `packaging/`: `install.sh` and `uninstall.sh`, shipped in each desktop tarball and usable
   from a checkout (binaries to `~/.local/bin`, the systemd user unit or launchd agent
-  enabled), and `package.sh`. `scripts/`: `release.sh GH-N X.Y.Z` (bumps the one version
+  enabled), and `package.sh`. `scripts/`: `release.sh X.Y.Z` (bumps the one version
   under `[workspace.package]`, which every crate and the Android app's `versionName` and
   `versionCode` derive from, to `X.Y.Z-alpha`, since every release carries `-alpha` while
-  the project is alpha, dates the changelog section, commits and tags `vX.Y.Z-alpha`; never
-  pushes),
+  the project is alpha, dates the changelog section and commits; never pushes or tags, and
+  prints how to tag `vX.Y.Z-alpha` on `main` once the release's pull request is merged),
   `version.sh`, `changelog-notes.sh`, `sign-release.sh` (the checksum file and its minisign
   signature; the release job runs it, by hand it takes the key file as its third argument).
   A change worth a release note goes under Unreleased in `CHANGELOG.md` with its commit.
@@ -356,7 +356,7 @@ npx ajv compile --spec=draft2020 -c ajv-formats -s schemas/<name>.schema.json \
 `.claude/skills/` holds the project's skills, one `SKILL.md` per directory, checked in
 (`.claude/settings.local.json` is local and ignored):
 
-- `developer`: the issue-first, test-first workflow, the project's test shapes, the check
+- `developer`: the pull-request, test-first workflow, the project's test shapes, the check
   order and the tool-shell gotchas.
 - `qa-engineer`: the protocol's critical paths, the three-platform verification and CI.
 - `system-architect`: what needs an ADR, the invariants, crate boundaries, capability design
@@ -372,52 +372,45 @@ npx ajv compile --spec=draft2020 -c ajv-formats -s schemas/<name>.schema.json \
 - `android-app`: the app's structure, what Android allows, Compose conventions and driving
   the phone over adb.
 
-## Working issues
+## Working with pull requests and issues
 
-The project's work is tracked in GitHub issues on the public repository
+Every change reaches `main` through a pull request on the public GitHub repository
 (`garth/ligature-protocol`), reached with the `gh` CLI as the account it is logged in to
-(`gh auth status`). Everything in an issue is public, so an issue names no customer, private
-URL, credential or personal detail, and a suspected vulnerability goes to a security
-advisory instead (`SECURITY.md`). Until 14 December 2026 the work was tracked in Alba
-Ticket under keys `LP-NNN`; those keys stay in commit messages, code comments, ADRs, plans
-and the changelog as they are, and `docs/lp-tickets.md` says how they map to issues. How an
-issue is worked:
+(`gh auth status`). Work that is planned, deferred or found along the way is tracked in
+GitHub issues. Everything in an issue or a pull request is public, so neither names a
+customer, private URL, credential or personal detail, and a suspected vulnerability goes to
+a security advisory instead (`SECURITY.md`). Until 14 December 2026 the work was tracked in
+Alba Ticket under keys `LP-NNN`; those keys stay in commit messages, code comments, ADRs,
+plans and the changelog as they are, and `docs/lp-tickets.md` says how they map to issues.
 
-- **Every change to the repository has an issue, and no more issues than the work needs.**
-  A request that changes code, spec, ADRs or schemas gets an issue first
-  (`gh issue create --title ... --body-file ... --label ...`, labelled `claude` when Claude
-  raised it), whose body says where the change goes and how it is checked; work already
-  done gets its issue and is closed straight after the commit. Be conservative about
-  raising one: when a recent issue's work is tried out and found to need a change, reopen
-  that issue (`gh issue reopen N --comment ...`, saying what was found) and commit under its
-  number, rather than raising a new one. A new issue is for a change to work committed more
-  than a few days ago, or one that reaches parts of the project the original issue did not.
-  An epic lists its tasks as sub-issues.
+- **Every change is a pull request** from its own branch against `main`, never a push to
+  `main`. Its description says what changed, how it was checked and what was not. Two
+  unrelated changes are two pull requests; a pull request may hold several commits when the
+  work needs them, such as a correction after review.
+- **An issue is optional.** Raise one (`gh issue create --title ... --body-file ...
+  --label ...`, labelled `claude` when Claude raised it) for work that is not done at once:
+  a bug found on the way, deferred or planned work, a milestone's epic and its tasks (as
+  sub-issues). Its body says where the change goes and how it is checked. Be conservative:
+  when an open issue already covers the work, use it rather than raising another.
+- **A change that relates to an issue names it in the standard `#N` form**, in the commit
+  body or the pull request description: `Fixes #7` when merging finishes the issue, so
+  GitHub closes it, and `Refs #7` when it does not. Commit subjects carry no issue prefix.
+  Commit messages carry no attribution trailer (no `Co-Authored-By` line).
 - **Labels** say what an issue is: `epic`, `bug` or `task`; `milestone-N` for a milestone's
   work; `deferred` for work waiting on something named in the body; `security`, `android`,
   `dependencies` and `protocol` by area; `needs-device-run` while only a run with the real
   devices is left; `claude` when Claude raised it. `gh label list` shows them all.
-- **Take it before touching it.** Assign the issue (`gh issue edit N --add-assignee @me`)
-  before reading or editing anything: an assigned open issue is work in progress. Pausing
-  one to take another unassigns it with a comment saying why.
-- **Every commit names its issue**, the number first in the subject as `GH-N`:
-  `GH-7 Revise transport chapter around QUIC`, on whichever branch is checked out. GitHub
-  links `GH-7` to issue 7; a bare `#7` at the start of a line is taken for a comment by
-  `git commit`'s editor. An issue is usually one commit, and takes more when the work needs
-  them, such as a correction after review; two issues' changes are never in one commit, so
-  stage them separately. Commit messages carry no attribution trailer (no `Co-Authored-By`
-  line).
-- **A pull request** has its issue first in the title (`GH-7 Revise transport chapter around
-  QUIC`), and its body says `Fixes #7` when merging it finishes the issue, `Refs #7` when it
-  does not, and how the change was checked.
+- **Assign an issue when taking it** (`gh issue edit N --add-assignee @me`), so an assigned
+  open issue reads as work in progress; pausing it unassigns it with a comment saying why.
 - **`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`
   and `cargo test --workspace` pass in `impl/`, and markdownlint passes on the docs**,
   before the commit.
-- **Close with a comment** (`gh issue close N --comment ...`) that says what was done, what
-  was checked and what was not. It does not name the commit: GitHub lists the commits that
-  mention `GH-N` on the issue. An issue that turns out not to be LP's problem is closed as
-  not planned (`--reason "not planned"`) with the finding.
-- **Never push without being asked**, every time; earlier approval does not carry over.
+- **An issue closed by hand gets a comment** (`gh issue close N --comment ...`) saying what
+  was done, what was checked and what was not; one closed by a merged `Fixes #N` has that in
+  the pull request. An issue that turns out not to be LP's problem is closed as not planned
+  (`--reason "not planned"`) with the finding.
+- **Never push or open a pull request without being asked**, every time; earlier approval
+  does not carry over.
 - **Tidy up when done.** Whatever the work made for itself goes once its commits are on the
   branch they were for: worktrees and their local branches, scratch files and processes
   left running. Check first that nothing on it is lost (`git cherry` shows no commit

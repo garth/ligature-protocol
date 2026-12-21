@@ -77,7 +77,7 @@ semver = "1.0"
 tempfile = "3"
 # blake2: minisign prehashes with BLAKE2b-512, so a test can sign as minisign does.
 blake2 = "0.11"
-jsonschema = { version = "0.66", default-features = false }
+jsonschema = { version = "0.67", default-features = false }
 
 # Platform integration (LP-29). Clipboard, notification and pasteboard crates are
 # target-gated in ligatured; library crates never depend on them.
@@ -124,8 +124,9 @@ dispatch2 = { version = "0.3", default-features = false, features = ["std", "blo
 # AVFoundation's capture devices and session for the Mac's cameras and microphone (LP-208).
 objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "bitflags", "block2", "dispatch2", "objc2-core-media", "AVCaptureAudioDataOutput", "AVCaptureDevice", "AVCaptureInput", "AVCaptureOutputBase", "AVCaptureSession", "AVCaptureVideoDataOutput", "AVMediaFormat"] }
 
-# The Android library (milestone 2, LP-77). MPL-2.0; see deny.toml.
-uniffi = { version = "0.32", default-features = false }
+# The Android library (milestone 2, LP-77). MPL-2.0; see deny.toml. Since 0.33 the proc
+# macros emit the scaffolding only with `macro-scaffolding`, a default feature.
+uniffi = { version = "0.33", default-features = false, features = ["macro-scaffolding"] }
 
 [workspace.lints.rust]
 missing_docs = "warn"

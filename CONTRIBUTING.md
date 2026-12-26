@@ -14,6 +14,28 @@ threat-model critique and findings against the
 - Schemas: `schemas/`. JSON Schema 2020-12, one file per type, marked draft.
 - Reference implementation: `impl/`. A Rust cargo workspace.
 
+## Issues
+
+Work is tracked in [GitHub issues](https://github.com/garth/ligature-protocol/issues). Use
+the templates: a bug report, a feature request, or a proposed protocol change. A suspected
+vulnerability is never an issue: report it privately as [`SECURITY.md`](SECURITY.md)
+describes.
+
+Older commits, code comments, ADRs and milestone plans name work by `LP-NNN` keys from the
+project's earlier tracker. [`docs/lp-tickets.md`](docs/lp-tickets.md) explains them and
+how to find the issues the open ones became.
+
+## Commits and pull requests
+
+Every change goes in through a pull request against `main`. When it relates to an issue,
+name the issue in the standard form, in the pull request description or the commit body:
+`Fixes #42` when merging it finishes the issue, so GitHub closes it, or `Refs #42` when it
+does not. A change does not need an issue first. Keep each pull request to one change.
+
+A change worth a release note gets a line under Unreleased in `CHANGELOG.md`, in the same
+pull request, ending with its issue in parentheses, `(#42)`, or the pull request's number
+when there is no issue.
+
 ## Development
 
 ```sh

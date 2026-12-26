@@ -1,0 +1,30 @@
+name: Protocol change
+description: A change to the specification, a schema, the wire format or an architecture decision.
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        A change to an accepted decision is a new ADR that supersedes the old one, never an
+        edit of it. See "Proposing a protocol change" in CONTRIBUTING.md.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What the protocol gets wrong or cannot do, and the constraint it comes from.
+    validations:
+      required: true
+  - type: input
+    id: affected
+    attributes:
+      label: Affected chapters, schemas or ADRs
+      placeholder: docs/spec/05-capabilities.md section 2a, ADR 0035
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed change
+      description: The change, and whether it needs a new ADR.
+  - type: textarea
+    id: compatibility
+    attributes:
+      label: Compatibility
+      description: What happens between a device with the change and one without it.

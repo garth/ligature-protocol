@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/garth/ligature-protocol/security/advisories/new
+    about: Report it privately as a security advisory, never as a public issue (SECURITY.md).
+  - name: User guide
+    url: https://ligatureprotocol.org/
+    about: Installing, pairing and what each platform can and cannot do.

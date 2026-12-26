@@ -45,17 +45,18 @@ note; a milestone close updates the plan's status, the README, CLAUDE.md, chapte
   exit criteria that a run with the real devices can tick off, a work breakdown with a
   flowchart and one bullet per task, and risks; the plans from milestone 6 on close with
   "After this milestone".
-- **A changelog entry** is one sentence of what changed for the user, with the ticket key in
-  parentheses, under Added, Changed or Fixed.
+- **A changelog entry** is one sentence of what changed for the user, with the issue number in
+  parentheses (`(#123)`), or the pull request's when no issue covers it, under Added, Changed or Fixed.
 
 ## Writing conventions
 
 - British spelling, as the existing text ("recognised", "licence", "synchronising").
 - Prose in sentences; a bulleted list for parallel items; a table where columns help. Code
   names (`lpctl`, `maxBytes`) only where the reader has to go there.
-- Tickets are named by key (`LP-117`) where a decision or a run is recorded; a commit is
-  named only where a reader needs the exact tree (the audit report's header), since the
-  GitHub integration links commits to tickets.
+- Issues are named by number (`#117`) where a decision or a run is recorded; a commit is
+  named only where a reader needs the exact tree (the audit report's header), since GitHub
+  links each issue to the commits and pull requests that name it. `LP-NNN` keys already in
+  the text are the old tracker's and stay as they are (`docs/lp-tickets.md`).
 - Documentation describes the current design only.
 - A platform limit is always named, with its cause, where a reader would otherwise take
   the behaviour for the app's own choice (the Mac polls its pasteboard because macOS gives

@@ -1,0 +1,26 @@
+name: Feature request
+description: Something the implementation or the apps should do that they do not yet.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you want to do
+      description: The task you are trying to get done across your devices, and what stops you today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you propose
+      description: How it could work. A change to the wire format or the trust rules is a protocol change; use that template instead.
+  - type: dropdown
+    id: platforms
+    attributes:
+      label: Platforms involved
+      multiple: true
+      options:
+        - Linux
+        - macOS
+        - Android
+        - All

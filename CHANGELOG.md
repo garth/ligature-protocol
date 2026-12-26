@@ -53,6 +53,12 @@ release workflow publishes the section as the release notes with the installers.
 - The guide has a page on cameras, and the platform notes say what each platform does with
   one and why a Mac and a phone do not present one (LP-210).
 
+### Fixed
+
+- A device whose screen, camera, input, notifications or files offer changes tells its
+  peers in one step. It used to withdraw the old offer before it sent the new one, and a
+  watch started between the two was refused with "offers no screen".
+
 ## [0.2.0-alpha] - 2026-11-08
 
 ### Added

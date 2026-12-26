@@ -512,7 +512,6 @@ impl FilesSync {
         if *offered == Some(params) {
             return;
         }
-        self.daemon.registry().withdraw(FILES_TYPE).await;
         self.daemon.registry().offer(files_descriptor(params)).await;
         *offered = Some(params);
         tracing::info!(

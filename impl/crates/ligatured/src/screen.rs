@@ -595,15 +595,11 @@ impl ScreenSync {
         if offered.as_ref() == Some(&params) {
             return;
         }
-        self.daemon
-            .registry()
-            .withdraw(self.family.type_name())
-            .await;
+        let registry = self.daemon.registry();
         if params.offers_anything() {
-            self.daemon
-                .registry()
-                .offer(self.family.descriptor(&params))
-                .await;
+            registry.offer(self.family.descriptor(&params)).await;
+        } else {
+            registry.withdraw(self.family.type_name()).await;
         }
         tracing::info!(
             family = self.family.noun(),

@@ -414,8 +414,7 @@ async fn the_sharer_picks_the_first_format_of_the_viewer_s_offer_it_encodes() {
     until("both shares stopped", || p.capture.stops() == 2).await;
 
     // The encoder drops 4:4:4. Once the descriptor says so, the viewer does
-    // not ask at all. The wait is for the new descriptor, since between it and
-    // the old one the viewer is told of no screen at all.
+    // not ask at all.
     let stale = manifest_seen(&p);
     p.capture.set_encodes(vec![Format::H264]);
     p.sharer_sync.advertise().await;

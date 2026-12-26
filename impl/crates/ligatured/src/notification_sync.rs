@@ -132,12 +132,11 @@ impl NotificationSync {
         if *offered == Some(params) {
             return;
         }
-        self.daemon.registry().withdraw(NOTIFICATIONS_TYPE).await;
+        let registry = self.daemon.registry();
         if params.emits || params.displays {
-            self.daemon
-                .registry()
-                .offer(notifications_descriptor(params))
-                .await;
+            registry.offer(notifications_descriptor(params)).await;
+        } else {
+            registry.withdraw(NOTIFICATIONS_TYPE).await;
         }
         *offered = Some(params);
         tracing::info!(

@@ -9,6 +9,7 @@ rust-version.workspace = true
 
 [dependencies]
 lp-core.workspace = true
+lp-crypto.workspace = true
 ligatured.workspace = true
 clap.workspace = true
 qrcode.workspace = true

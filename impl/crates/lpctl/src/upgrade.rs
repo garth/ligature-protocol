@@ -359,8 +359,14 @@ fn write_line(out: &mut dyn Write, line: &str) -> Result<(), Error> {
 }
 
 fn agent() -> ureq::Agent {
+    // The sessions' ring provider rather than ureq's default, aws-lc-rs.
+    let tls = ureq::tls::TlsConfig::builder()
+        .provider(ureq::tls::TlsProvider::Rustls)
+        .unversioned_rustls_crypto_provider(lp_crypto::session::provider())
+        .build();
     ureq::Agent::config_builder()
         .user_agent(USER_AGENT)
+        .tls_config(tls)
         .timeout_connect(Some(Duration::from_secs(20)))
         .build()
         .new_agent()

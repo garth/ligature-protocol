@@ -326,9 +326,11 @@ impl InputSync {
         if *offered == Some(params) {
             return;
         }
-        self.daemon.registry().withdraw(INPUT_TYPE).await;
+        let registry = self.daemon.registry();
         if params.offers_anything() {
-            self.daemon.registry().offer(input_descriptor(params)).await;
+            registry.offer(input_descriptor(params)).await;
+        } else {
+            registry.withdraw(INPUT_TYPE).await;
         }
         *offered = Some(params);
         tracing::info!(

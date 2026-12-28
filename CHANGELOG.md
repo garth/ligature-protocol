@@ -16,7 +16,9 @@ release workflow publishes the section as the release notes with the installers.
   device, the daemon opens `lpview --receive` for a cast offered to a desktop, and `lpctl
   screen status` lists casts and the offers waiting (milestone 9, LP-198, LP-199).
 - Windows beside displays: `displays` lists the windows a sharer can share by id, `start` may
-  name a `window`, and a window share is watched, never driven (LP-198, LP-199).
+  name a `window`, and a window share is watched, never driven. `lpctl screen displays`
+  without a device lists this device's own displays and windows, whose ids `lpctl screen
+  cast` takes (LP-198, LP-199).
 - Sound with the picture: `audioEncodes` and `audioDecodes` params, `audio` formats in
   `start`, `offer` and `started` (Opus, 48 kHz, mono or stereo), and `audio` packets of 20 ms
   on the share's stream between the frame chunks, on the frames' clock and never dropped for
@@ -53,11 +55,47 @@ release workflow publishes the section as the release notes with the installers.
 - The guide has a page on cameras, and the platform notes say what each platform does with
   one and why a Mac and a phone do not present one (LP-210).
 
+### Changed
+
+- A screen or camera request to a device that does not share one, shows no casts or offers
+  no screen is refused by the device's name, with what it needs, instead of as a trust
+  failure by its key (LP-199).
+- The documentation site at ligatureprotocol.org counts page views with Plausible (LP-204).
+  The software itself still contacts nothing beyond `lpctl`'s daily release check.
+
 ### Fixed
 
 - A device whose screen, camera, input, notifications or files offer changes tells its
   peers in one step. It used to withdraw the old offer before it sent the new one, and a
   watch started between the two was refused with "offers no screen".
+- A device takes up to four casts from each other device at a time, and up to four cameras,
+  shown or presented. It refuses the next as busy, and the casting device says to stop one
+  and try again.
+- Stopping a share, a camera or its microphone on the sharing device ends it at once, even
+  when the device watching it has stopped reading. `lpctl screen stop` and `lpctl camera
+  stop` answer once the capture has ended, and otherwise name what still runs. They also end
+  a share that is still starting and a cast that waits for its answer, which `lpctl screen
+  status` and `lpctl camera status` now list. On Linux, where the
+  screen is captured without the desktop portal, a capture that says nothing within three
+  seconds of its start is ended, and a stop ends one that is being started again.
+- Stopping a received camera, or closing the window that shows a share, ends it at once on
+  the receiving device when the sharing device has stopped reading.
+- A click in a watched display goes to that display or nowhere. With two or more displays of
+  one device open on the same device, clicking to drive is refused until only one is left;
+  the click could land on the wrong display before.
+- `lpctl screen status` and `lpctl camera status` list every share a device receives, also
+  when two of them name the same source.
+
+### Security
+
+- On Linux the daemon uses zbus 6.9.0, which no longer stops reading the session bus when a
+  message carries a header field it does not know (RUSTSEC-2026-0724). Before, any program
+  on the session bus could stop the Linux machine's notifications from reaching the other
+  devices, or end a screen share or the shared input, until the daemon was restarted.
+  Restart the daemon after upgrading, which `lpctl upgrade` and `install.sh` do (#17).
+- The trust store's bundled SQLite is 3.55.0, through rusqlite 0.44, up from 3.53.2; 3.54.0
+  fixed CVE-2026-119375 (RUSTSEC-2026-0459). rustix is 1.1.7, up from 1.1.5; 1.1.6 fixed
+  RUSTSEC-2026-0486 (LP-215, #1, #17).
 
 ## [0.2.0-alpha] - 2026-11-08
 

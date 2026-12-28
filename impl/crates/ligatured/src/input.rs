@@ -192,6 +192,9 @@ struct Driven {
     y: f64,
     width: u32,
     height: u32,
+    /// What its absolute positions refer to, as when it entered: a share
+    /// that starts or ends meanwhile does not move them elsewhere.
+    region: Region,
     /// Keys and buttons held, so a stream that ends mid-press lifts them.
     held: Vec<InputEvent>,
 }
@@ -205,9 +208,9 @@ pub struct InputSync {
     drive: Mutex<Option<Drive>>,
     driven: Mutex<Option<Driven>>,
     samples: Mutex<Vec<f64>>,
-    /// Per controller, the part of this screen its absolute positions
-    /// refer to: the display it watches (milestone 8).
-    regions: Mutex<HashMap<PublicKey, Region>>,
+    /// Per controller and display it watches, the part of this screen that
+    /// display is: what its absolute positions refer to (milestone 8).
+    regions: Mutex<HashMap<(PublicKey, String), Region>>,
     offered: tokio::sync::Mutex<Option<InputParams>>,
     /// Local events, for the fakes and tests: a drive began or ended.
     changes: broadcast::Sender<Change>,
@@ -286,18 +289,32 @@ impl InputSync {
         this
     }
 
-    /// Makes `peer`'s absolute positions refer to `region` of this screen,
-    /// or to the whole screen with `None`: the screen family sets it while
-    /// `peer` watches one display of several.
-    pub fn set_region(&self, peer: &PublicKey, region: Option<Region>) {
+    /// Says that `peer` watches `display`, which is `region` of this screen,
+    /// or with `None` that it no longer does: the screen family's word on
+    /// what the peer's absolute positions refer to.
+    pub fn set_region(&self, peer: &PublicKey, display: &str, region: Option<Region>) {
         let mut regions = lock(&self.regions);
+        let key = (*peer, display.to_owned());
         match region {
             Some(r) => {
-                regions.insert(*peer, r);
+                regions.insert(key, r);
             }
             None => {
-                regions.remove(peer);
+                regions.remove(&key);
             }
+        }
+    }
+
+    /// The part of this screen `peer`'s absolute positions refer to: the
+    /// display it watches, or the whole screen when it watches none. `None`
+    /// when it watches several, since an entry does not say which it is for.
+    fn region_of(&self, peer: &PublicKey) -> Option<Region> {
+        let regions = lock(&self.regions);
+        let mut watched = regions.iter().filter(|((p, _), _)| p == peer);
+        match (watched.next(), watched.next()) {
+            (None, _) => Some(Region::WHOLE),
+            (Some((_, region)), None) => Some(*region),
+            (Some(_), Some(_)) => None,
         }
     }
 
@@ -476,6 +493,18 @@ impl InputSync {
         if enter.is_absolute() == Some(true) && !params.absolute {
             return Err(Error::Refused(format!(
                 "{} does not accept an absolute entry",
+                name()
+            )));
+        }
+        if enter.is_absolute() == Some(true)
+            && self
+                .daemon
+                .screen_sync()
+                .is_some_and(|s| s.displays_watched(&peer) > 1)
+        {
+            return Err(Error::Refused(format!(
+                "several displays of {} are open here, and a click does not say which it is for; \
+                 close all but one to drive it",
                 name()
             )));
         }
@@ -929,10 +958,17 @@ impl InputSync {
                         "entered by the device this one is driving".to_owned(),
                     ));
                 }
-                let region = lock(&self.regions)
-                    .get(peer)
-                    .copied()
-                    .unwrap_or(Region::WHOLE);
+                let region = match self.region_of(peer) {
+                    Some(region) => region,
+                    None if absolute => {
+                        return Err(Error::Chain(
+                            "an absolute entry from a device that watches several displays here, \
+                             which does not say which one it is for"
+                                .to_owned(),
+                        ));
+                    }
+                    None => Region::WHOLE,
+                };
                 let start = enter.start().unwrap_or((0.5, 0.5));
                 let start = if absolute {
                     region.map(start.0, start.1)
@@ -958,6 +994,7 @@ impl InputSync {
                         y: start.1,
                         width,
                         height,
+                        region,
                         held: Vec::new(),
                     });
                 }
@@ -990,10 +1027,6 @@ impl InputSync {
                 let onward = self.is_driving();
                 let mut out = Vec::new();
                 let mut left: Option<Leave> = None;
-                let region = lock(&self.regions)
-                    .get(peer)
-                    .copied()
-                    .unwrap_or(Region::WHOLE);
                 {
                     let mut guard = lock(&self.driven);
                     let Some(driven) = guard.as_mut().filter(|d| d.peer == *peer) else {
@@ -1037,7 +1070,7 @@ impl InputSync {
                                 if !params.absolute {
                                     continue;
                                 }
-                                let (mx, my) = region.map(*x, *y);
+                                let (mx, my) = driven.region.map(*x, *y);
                                 driven.x = mx;
                                 driven.y = my;
                                 inject.inject(&InputEvent::Position { x: mx, y: my })?;

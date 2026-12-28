@@ -15,6 +15,19 @@ pub struct FramedStream {
     send: quinn::SendStream,
     recv: quinn::RecvStream,
     max: usize,
+    /// A message is being written: still set once its `send` is over, it was
+    /// cut short.
+    writing: bool,
+}
+
+/// quinn finishes a stream that is dropped, which would end a message that
+/// was cut short as if it were whole: such a stream is reset instead.
+impl Drop for FramedStream {
+    fn drop(&mut self) {
+        if self.writing {
+            let _ = self.send.reset(frame::REFUSED_CODE.into());
+        }
+    }
 }
 
 impl FramedStream {
@@ -25,6 +38,7 @@ impl FramedStream {
             send,
             recv,
             max: MAX_FRAME,
+            writing: false,
         }
     }
 
@@ -36,7 +50,9 @@ impl FramedStream {
         self
     }
 
-    /// Writes one message as a frame.
+    /// Writes one message as a frame. When the future is dropped before it is
+    /// done, nothing more can be said on the stream, which is reset when it is
+    /// dropped in turn.
     ///
     /// # Errors
     ///
@@ -44,12 +60,15 @@ impl FramedStream {
     /// [`Error::Transport`] if the stream is gone.
     pub async fn send<T: Serialize>(&mut self, message: &T) -> Result<(), Error> {
         let bytes = frame::encode(message, self.max)?;
+        self.writing = true;
         self.send.write_all(&bytes).await.map_err(|e| match e {
             quinn::WriteError::Stopped(code) => {
                 Error::Transport(format!("{STOPPED_BY_PEER} {}", code.into_inner()))
             }
             other => Error::Transport(format!("write: {other}")),
-        })
+        })?;
+        self.writing = false;
+        Ok(())
     }
 
     /// Reads the next frame body. `None` when the peer finished the stream
@@ -114,9 +133,14 @@ impl FramedStream {
         let _ = self.send.set_priority(priority);
     }
 
-    /// Finishes the send side; the peer sees a clean end after the last frame.
+    /// Finishes the send side; the peer sees a clean end after the last frame,
+    /// or a reset when that one was cut short.
     pub fn finish(&mut self) {
-        let _ = self.send.finish();
+        if self.writing {
+            let _ = self.send.reset(frame::REFUSED_CODE.into());
+        } else {
+            let _ = self.send.finish();
+        }
     }
 
     /// Resets the stream with an application error code.

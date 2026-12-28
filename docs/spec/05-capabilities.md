@@ -326,7 +326,9 @@ the caster chose it, so the receiver never lists or names it), the `formats` it 
 the `maxFrameRate` it will pace to and the `audio` formats it can send; the receiver answers
 `start` exactly as a viewer does, naming no display or window, or `refused` with `declined`
 (nobody at it took the offer within a minute, or the person closed it), `no-decoder` or
-`busy`, and from `started` on a cast and a watch are the same share. A device offers a cast
+`busy`, and from `started` on a cast and a watch are the same share. A receiver answers
+`busy` when it already holds as many casts from that device as it takes, those waiting for
+an answer included; the number is the receiver's own. A device offers a cast
 only to one whose descriptor says `receives`. Then `frame` messages carry the encoded picture:
 each is one chunk of one frame with the frame's `seq`, its capture time `at` in microseconds
 since the share started, whether it is a `key` frame, whether this chunk is the `last`, and
@@ -400,7 +402,8 @@ the two schemas sharing those shapes. What differs:
 - **A camera is never driven**: no input stream accompanies it.
 
 One stream carries one share for its life, and a second viewer of a camera is refused
-`busy`, since most platforms give a camera to one capture at a time. Nothing of a share is
+`busy`, since most platforms give a camera to one capture at a time. A receiver answers a
+cast `busy` as in section 3h, whether the camera would be shown or presented. Nothing of a share is
 stored, and the sharing device shows that its camera is in use, by the platform's indicator
 or a notification of its own, for the share's life (chapter 09 section 4.4). Open questions:
 camera controls (zoom, focus, the torch), and a camera switched mid-share.

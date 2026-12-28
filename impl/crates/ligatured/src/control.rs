@@ -23,6 +23,9 @@ use crate::daemon::Daemon;
 /// How long a closed connection's queued output gets to be written before
 /// its writer is stopped.
 const WRITER_FLUSH: std::time::Duration = std::time::Duration::from_millis(500);
+/// How long a stop waits for the captures it ends before it answers with
+/// what still runs.
+const STOP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Type names of the control messages.
 pub mod types {
@@ -1067,7 +1070,7 @@ async fn handle_screen(
     out: tokio::sync::mpsc::Sender<Outgoing>,
 ) -> Option<Response> {
     use crate::screen::Family;
-    use lp_core::screen::{Start, StopReason};
+    use lp_core::screen::Start;
     let id = request.id;
     let sync = match family {
         Family::Screen => daemon.screen_sync(),
@@ -1214,18 +1217,22 @@ async fn handle_screen(
             }
         }
         types::SCREEN_STOP | types::CAMERA_STOP => {
-            let stopped = match request.key {
-                Some(peer) => screen.stop_with(&peer, StopReason::Sharer),
-                // With no device: what this device shares, and what it
-                // presents, which has no window to close instead.
-                None => screen.stop_sharing() + screen.stop_presenting(),
-            };
-            if stopped > 0 {
+            // With no device: what this device shares, and what it
+            // presents, which has no window to close instead.
+            let outcome = screen
+                .stop_and_wait(request.key.as_ref(), STOP_TIMEOUT)
+                .await;
+            if outcome.asked == 0 {
+                Ok(Response::error(
+                    id,
+                    ErrorBody::new("not-found", "no share to stop"),
+                ))
+            } else if outcome.running.is_empty() {
                 Response::ok(id, &Empty {})
             } else {
                 Ok(Response::error(
                     id,
-                    ErrorBody::new("not-found", "no share to stop"),
+                    ErrorBody::new("still-running", still_running(family, &outcome.running)),
                 ))
             }
         }
@@ -1239,6 +1246,21 @@ async fn handle_screen(
         Ok(r) => r,
         Err(e) => Response::error(id, ErrorBody::from_error(&e)),
     })
+}
+
+/// What a stop answers when not everything has ended: what still runs, and
+/// what to look at.
+fn still_running(family: crate::screen::Family, running: &[String]) -> String {
+    let status = match family {
+        crate::screen::Family::Screen => "lpctl screen status",
+        crate::screen::Family::Camera => "lpctl camera status",
+    };
+    format!(
+        "asked to stop, but after {} seconds this still runs: {}. `{status}` shows when it has \
+         ended",
+        STOP_TIMEOUT.as_secs(),
+        running.join("; ")
+    )
 }
 
 /// A `screen.*` or `camera.*` event for request `id`: `started`, one `frame`
@@ -1857,6 +1879,21 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stop_that_leaves_something_running_names_it() {
+        use crate::screen::Family;
+        let running = [
+            "the display DP-1, shared with phone".to_owned(),
+            "the display DP-2, shared with tablet".to_owned(),
+        ];
+        let message = still_running(Family::Screen, &running);
+        assert!(message.contains(
+            "still runs: the display DP-1, shared with phone; the display DP-2, shared with tablet."
+        ));
+        assert!(message.contains("`lpctl screen status`"), "{message}");
+        assert!(still_running(Family::Camera, &running).contains("`lpctl camera status`"));
+    }
 
     #[test]
     fn a_peer_s_refusal_is_aborted_and_reads_plainly() {

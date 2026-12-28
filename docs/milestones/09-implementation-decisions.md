@@ -26,7 +26,8 @@ does, and `Started::source_id` gives whichever it is to the programs that print 
 
 **An offer waits in the sync for a decision.** An incoming stream that begins with `offer`
 is refused `no-decoder` when nothing offered is decoded here, `declined` when nothing on this
-device shows casts, and `busy` when the same caster has an offer waiting; otherwise the sync
+device shows casts, and `busy` when the same caster has an offer waiting or four casts
+here already (below); otherwise the sync
 records it as pending, tells the device's receiver hook (`set_on_offer`) and waits a minute
 for `accept` or `decline`. `accept` answers `start` with what this device decodes, the
 picture no larger than the source or the viewer's bounds, the rate no faster than either
@@ -35,6 +36,36 @@ caster's `started` must name the source it offered. The handle `accept` returns 
 `Watching` a watch gives, so `lpview` and the phone show a cast exactly as they show a watch.
 `receives` is advertised when the device views and a receiver hook is set, within the
 manifest's poll.
+
+**A receiver takes four casts from one device at a time.** Those waiting and those running
+count together (`MAX_RECEIVED`), in each family: two displays and two windows, or four
+cameras, shown or presented. That is more than a person shows on one device in practice, and
+a desktop still decodes it. A cast holds a `Place` from its offer until its stream and
+whatever shows it have ended, so an `lpview` the daemon started counts until its process has
+exited. What this device asked to watch itself is not counted. The caster's message for
+`busy` says to stop one and try again, and gives no number, since the receiver may run
+another version.
+
+**A stop does not wait for the other device.** The sharer watches for the share's end while
+it writes, so a viewer that has stopped reading holds back the picture and never the stop.
+The capture is told to stop first; the last messages then have a second to leave before the
+stream is reset, which a viewer reads as an end. A share stays in the status until its
+capture has ended, the microphone with it. `screen.stop` and `camera.stop` wait up to five
+seconds for that (`stop_and_wait`) and otherwise answer `still-running` with the shares that
+have not ended.
+
+**A share has one owner from its request on.** A `Claim` takes the source before the picker
+opens, the offer is sent or the capture starts, and lets it go when the capture has ended. A
+second request for the source is therefore busy from the start, and a stop reaches a share
+whichever of these it waits for. `ScreenStatus` lists what has not started yet as `starting`.
+A picked window is a `Pick`, let go of (`Capture::unpick`) unless a capture took it, and the
+claim waits until the platform no longer shares it; a cast given up while the picker is open
+keeps its claim until the picker has closed. On Linux the portal session closes and the
+producers are killed when their owners are dropped, and a stop waits for a restart under way.
+The screencopy helper has three seconds to say what it captures (`STARTS_WITHIN`), less than
+a stop waits, and during a restart it is kept in `Launching`, where the stop ends it. An
+offer ends when the caster's stream does, and is
+declined at once when the `lpview` started for it does not start or exits without taking it.
 
 **The desktop's receiver is `lpview`.** When an offer arrives the daemon starts `lpview
 --receive <caster>` from beside its own executable (`~/.local/bin`, or `target/debug` in a

@@ -34,7 +34,7 @@ use std::collections::HashMap;
 use std::io::Write as _;
 use std::os::fd::{AsRawFd as _, OwnedFd};
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -52,7 +52,7 @@ use crate::clipboard_linux::select_wayland_socket;
 use crate::screen::encode::{AccessUnits, KEYFRAME_BACKSTOP, X264_QP, encoder_args, is_keyframe};
 use crate::screen::encode::{Encoder, LiveEncoder, RawInput, encodes, probe_encoder};
 use crate::screen::sound;
-use crate::screen::{Capture, Captured, Settings, Share, ShareControl};
+use crate::screen::{Capture, Captured, Settings, Share, ShareControl, Unpicking};
 
 /// The id prefix of a window the portal's picker chose for a cast, followed
 /// by its PipeWire node.
@@ -89,6 +89,9 @@ const MAX_RESTARTS: u32 = 3;
 /// A capture that has run this long since its last restart starts its count
 /// of restarts again.
 const RESTARTS_FORGIVEN: Duration = Duration::from_secs(60);
+/// How long a capture that starts may take to say what it captures: less
+/// than a stop waits for one to end.
+const STARTS_WITHIN: Duration = Duration::from_secs(3);
 
 /// What a share's watchdog does about how long its encoder has been quiet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -287,10 +290,54 @@ pub use crate::screen::{probe_decoder, viewer_params};
 // ---------------------------------------------------------------------------
 // The capture.
 
+/// A process that ends with its owner, whichever way that goes.
+struct Owned(Child);
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The helper of a capture that is starting, kept where a stop reaches it
+/// while it is still to say what it captures.
+#[derive(Default)]
+struct Launching(Mutex<Launch>);
+
+#[derive(Default)]
+struct Launch {
+    child: Option<Owned>,
+    stopped: bool,
+}
+
+impl Launching {
+    /// Keeps `child`, or ends it when the share was stopped before.
+    fn keep(&self, child: Owned) {
+        let mut launch = lock(&self.0);
+        if !launch.stopped {
+            launch.child = Some(child);
+        }
+    }
+
+    /// The helper kept, unless a stop has ended it.
+    fn take(&self) -> Option<Owned> {
+        lock(&self.0).child.take()
+    }
+
+    /// Ends the helper and any that is still to come; it has when this
+    /// returns.
+    fn stop(&self) {
+        let mut launch = lock(&self.0);
+        launch.stopped = true;
+        drop(launch.child.take());
+    }
+}
+
 /// A running share's processes and portal session.
 struct Running {
-    /// The producer of raw frames.
-    children: Vec<Child>,
+    /// The producer of raw frames, gone while it is being started again.
+    producer: Option<Owned>,
     encoder: Arc<LiveEncoder>,
     portal: Option<Arc<PortalSession>>,
     /// Set when the producer is stopped on purpose, so the end of its
@@ -368,17 +415,43 @@ struct Picked {
 
 /// Where a share's raw frames come from.
 struct Producer {
-    child: Child,
+    child: Owned,
     input: RawInput,
     portal: Option<(PortalSession, u32)>,
     region: Option<Region>,
 }
 
+/// A session of the screen-cast portal, closed at the latest when this is
+/// dropped: the platform shows the screen as shared for as long as it is open.
 struct PortalSession {
     /// The proxy the session was made through, kept for the session's life
     /// and for a new remote when the capture restarts.
     proxy: ashpd::desktop::screencast::Screencast,
-    session: ashpd::desktop::Session<ashpd::desktop::screencast::Screencast>,
+    session: Arc<ashpd::desktop::Session<ashpd::desktop::screencast::Screencast>>,
+    closed: AtomicBool,
+    handle: tokio::runtime::Handle,
+}
+
+impl PortalSession {
+    /// Closes the session and returns once the portal has.
+    async fn close(&self) {
+        if !self.closed.load(Ordering::SeqCst) {
+            let _ = self.session.close().await;
+            // Only now: a close that was given up is made again on the drop.
+            self.closed.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+impl Drop for PortalSession {
+    fn drop(&mut self) {
+        if !self.closed.swap(true, Ordering::SeqCst) {
+            let session = self.session.clone();
+            self.handle.spawn(async move {
+                let _ = session.close().await;
+            });
+        }
+    }
 }
 
 /// The Linux screen capture. Implements [`Capture`].
@@ -560,14 +633,22 @@ impl LinuxScreen {
             SourceKind::Camera => return Err(RefuseReason::NoDisplay),
         };
         let store = self.store.clone();
+        let handle = self.handle.clone();
         let result = self.handle.block_on(async move {
             let proxy = Screencast::new().await?;
             let session = proxy
                 .create_session(CreateSessionOptions::default())
                 .await?;
+            let portal = PortalSession {
+                proxy,
+                session: Arc::new(session),
+                closed: AtomicBool::new(false),
+                handle,
+            };
+            let (proxy, session) = (&portal.proxy, &*portal.session);
             proxy
                 .select_sources(
-                    &session,
+                    session,
                     SelectSourcesOptions::default()
                         .set_cursor_mode(CursorMode::EMBEDDED)
                         .set_sources(source_type)
@@ -578,7 +659,7 @@ impl LinuxScreen {
                 .await?
                 .response()?;
             let streams = proxy
-                .start(&session, None, StartCastOptions::default())
+                .start(session, None, StartCastOptions::default())
                 .await?
                 .response()?;
             if kind == SourceKind::Display
@@ -587,14 +668,25 @@ impl LinuxScreen {
             {
                 tracing::warn!(%e, "cannot keep the screen-cast restore token");
             }
-            let stream = streams.streams().first().ok_or(ashpd::Error::NoResponse)?;
-            let (node, position, size) =
-                (stream.pipe_wire_node_id(), stream.position(), stream.size());
-            let fd = proxy
-                .open_pipe_wire_remote(&session, OpenPipeWireRemoteOptions::default())
-                .await?;
+            let opened = async {
+                let stream = streams.streams().first().ok_or(ashpd::Error::NoResponse)?;
+                let place = (stream.pipe_wire_node_id(), stream.position(), stream.size());
+                let fd = proxy
+                    .open_pipe_wire_remote(session, OpenPipeWireRemoteOptions::default())
+                    .await?;
+                Ok::<_, ashpd::Error>((place, fd))
+            }
+            .await;
+            // What was chosen is shared from here on, also when it is no use.
+            let ((node, position, size), fd) = match opened {
+                Ok(opened) => opened,
+                Err(e) => {
+                    portal.close().await;
+                    return Err(e);
+                }
+            };
             Ok::<_, ashpd::Error>(PortalStart {
-                session: PortalSession { proxy, session },
+                session: portal,
                 node,
                 position,
                 size,
@@ -633,7 +725,8 @@ impl LinuxScreen {
             fd,
             ..
         } = started;
-        let child = Self::gst(fd, node, settings)?;
+        let child =
+            Self::gst(fd, node, settings).inspect_err(|_| self.handle.block_on(portal.close()))?;
         Ok(Producer {
             child,
             input: portal_input(settings),
@@ -644,7 +737,7 @@ impl LinuxScreen {
 
     /// `gst-launch-1.0` reading the portal's stream `node` through the
     /// PipeWire remote `fd`.
-    fn gst(fd: OwnedFd, node: u32, settings: &Settings) -> Result<Child, RefuseReason> {
+    fn gst(fd: OwnedFd, node: u32, settings: &Settings) -> Result<Owned, RefuseReason> {
         // The child inherits a duplicate without close-on-exec, by number.
         let inherited = rustix::io::dup(&fd).map_err(|e| {
             tracing::warn!(%e, "cannot pass the PipeWire remote to GStreamer");
@@ -662,7 +755,7 @@ impl LinuxScreen {
             })?;
         drop(inherited);
         drop(fd);
-        Ok(child)
+        Ok(Owned(child))
     }
 
     /// Starts a share's producer again from its source. Blocks; called off
@@ -671,16 +764,22 @@ impl LinuxScreen {
         &self,
         source: &Origin,
         settings: &Settings,
-    ) -> Result<(Child, RawInput), RefuseReason> {
+        launching: &Launching,
+    ) -> Result<(Owned, RawInput), RefuseReason> {
         let (producer, input) = match source {
             Origin::Portal { session, node } => {
                 use ashpd::desktop::screencast::OpenPipeWireRemoteOptions;
                 let fd = self
                     .handle
-                    .block_on(session.proxy.open_pipe_wire_remote(
-                        &session.session,
-                        OpenPipeWireRemoteOptions::default(),
-                    ))
+                    .block_on(async {
+                        let remote = session.proxy.open_pipe_wire_remote(
+                            &session.session,
+                            OpenPipeWireRemoteOptions::default(),
+                        );
+                        tokio::time::timeout(STARTS_WITHIN, remote)
+                            .await
+                            .unwrap_or(Err(ashpd::Error::NoResponse))
+                    })
                     .map_err(|e| {
                         tracing::warn!(%e, "cannot open the screen-cast stream again");
                         RefuseReason::NoEncoder
@@ -688,7 +787,7 @@ impl LinuxScreen {
                 (Self::gst(fd, *node, settings)?, portal_input(settings))
             }
             Origin::Screencopy => {
-                let p = self.producer_screencopy(settings)?;
+                let p = self.producer_screencopy(settings, launching)?;
                 (p.child, p.input)
             }
         };
@@ -698,12 +797,18 @@ impl LinuxScreen {
     /// The share's watchdog: every second, restarts a capture whose encoder
     /// has written nothing for [`STALL`], the producer and the encoder, whose
     /// first frame is a keyframe, and ends the share once restarts do not
-    /// hold. Runs on a thread of its own until the share stops.
+    /// hold. Runs on a thread of its own until the share stops, and holds
+    /// `restarting` from ending a producer until the next one is handed over
+    /// or gone, which a stop waits for. The stop ends one kept in
+    /// `launching`.
+    #[allow(clippy::too_many_arguments)]
     fn watch_capture(
         &self,
         source: &Origin,
         settings: &Settings,
         running: &Mutex<Running>,
+        restarting: &tokio::sync::Mutex<()>,
+        launching: &Launching,
         stopping: &AtomicBool,
         frames_tx: &mpsc::UnboundedSender<Captured>,
         last: &Arc<Mutex<Instant>>,
@@ -729,21 +834,22 @@ impl LinuxScreen {
                 restarts = watch.restarts,
                 "the screen capture stalled; starting it again"
             );
+            let _restarting = restarting.blocking_lock();
+            if stopping.load(Ordering::SeqCst) {
+                return;
+            }
             let (old, encoder) = {
                 let mut r = lock(running);
                 r.generation.store(true, Ordering::SeqCst);
-                (std::mem::take(&mut r.children), r.encoder.clone())
+                (r.producer.take(), r.encoder.clone())
             };
-            for mut child in old {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-            let restarted = self
-                .relaunch(source, settings)
-                .and_then(|(producer, input)| {
-                    encoder.restart(input.clone())?;
-                    Ok((producer, input))
-                });
+            drop(old);
+            let restarted =
+                self.relaunch(source, settings, launching)
+                    .and_then(|(producer, input)| {
+                        encoder.restart(input.clone())?;
+                        Ok((producer, input))
+                    });
             let Ok((mut producer, input)) = restarted else {
                 let _ = frames_tx.send(Captured::Ended(StopReason::Error));
                 return;
@@ -752,13 +858,11 @@ impl LinuxScreen {
             {
                 let mut r = lock(running);
                 if stopping.load(Ordering::SeqCst) {
-                    let _ = producer.kill();
-                    let _ = producer.wait();
                     return;
                 }
                 *lock(last) = Instant::now();
                 if relay(
-                    &mut producer,
+                    &mut producer.0,
                     &input,
                     encoder,
                     frames_tx.clone(),
@@ -766,17 +870,22 @@ impl LinuxScreen {
                 )
                 .is_err()
                 {
-                    let _ = producer.kill();
                     let _ = frames_tx.send(Captured::Ended(StopReason::Error));
                     return;
                 }
-                r.children = vec![producer];
+                r.producer = Some(producer);
                 r.generation = generation;
             }
         }
     }
 
-    fn producer_screencopy(&self, settings: &Settings) -> Result<Producer, RefuseReason> {
+    /// Starts the helper and waits for its header, for [`STARTS_WITHIN`] at
+    /// most; until then it is kept in `launching`.
+    fn producer_screencopy(
+        &self,
+        settings: &Settings,
+        launching: &Launching,
+    ) -> Result<Producer, RefuseReason> {
         let socket = select_wayland_socket(self.env_display.as_deref(), &self.runtime_dir)
             .ok_or(RefuseReason::NoDisplay)?;
         let mut child = Command::new(&self.helper_exe)
@@ -795,12 +904,19 @@ impl LinuxScreen {
                 tracing::warn!(%e, "cannot start the screen helper");
                 RefuseReason::NoDisplay
             })?;
-        let stdout = child.stdout.as_mut().ok_or(RefuseReason::NoDisplay)?;
-        let input = read_raw_header(stdout).map_err(|e| {
+        let stdout = child.stdout.take();
+        launching.keep(Owned(child));
+        let header = stdout
+            .ok_or_else(|| Error::Io("screen helper: no output".to_owned()))
+            .and_then(|stdout| raw_header_within(stdout, STARTS_WITHIN));
+        // Whatever came of it, the helper is this call's again, or gone.
+        let child = launching.take();
+        let (input, stdout) = header.map_err(|e| {
             tracing::warn!(%e, "the screen helper did not start capturing");
-            let _ = child.kill();
             RefuseReason::NoDisplay
         })?;
+        let mut child = child.ok_or(RefuseReason::NoDisplay)?;
+        child.0.stdout = Some(stdout);
         let region = lock(&self.probe).list.region(&settings.display);
         Ok(Producer {
             child,
@@ -809,6 +925,26 @@ impl LinuxScreen {
             region,
         })
     }
+}
+
+/// Reads the helper's first line from `stdout`, which comes back with it,
+/// for `within` at most. A blocked read cannot time out, so a thread of its
+/// own reads, until the helper's end if need be.
+fn raw_header_within(
+    mut stdout: ChildStdout,
+    within: Duration,
+) -> Result<(RawInput, ChildStdout), Error> {
+    let (header_tx, header) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("screen-header".into())
+        .spawn(move || {
+            let read = read_raw_header(&mut stdout).map(|input| (input, stdout));
+            let _ = header_tx.send(read);
+        })
+        .map_err(|e| Error::Io(format!("screen helper: {e}")))?;
+    header
+        .recv_timeout(within)
+        .unwrap_or_else(|_| Err(Error::Io("screen helper: no header in time".to_owned())))
 }
 
 /// Reads `LPRAW <width> <height> <pix_fmt>\n`, the helper's first line.
@@ -903,6 +1039,18 @@ impl Capture for LinuxScreen {
         Ok(source)
     }
 
+    fn unpick(&self, id: &str) -> Unpicking {
+        let picked = lock(&self.picked).remove(id);
+        if picked.is_some() {
+            tracing::info!(%id, "the window picked was not cast");
+        }
+        Box::pin(async move {
+            if let Some(picked) = picked {
+                picked.start.session.close().await;
+            }
+        })
+    }
+
     fn displays(&self) -> Vec<Display> {
         lock(&self.probe).list.displays()
     }
@@ -969,7 +1117,13 @@ impl Capture for LinuxScreen {
         } = if self.use_portal(&probe) || settings.kind == SourceKind::Window {
             self.producer_portal(settings)?
         } else {
-            self.producer_screencopy(settings)?
+            self.producer_screencopy(settings, &Launching::default())?
+        };
+        // Closed before the refusal, so that the source is free by then.
+        let close_portal = || {
+            if let Some((session, _)) = &portal {
+                self.handle.block_on(session.close());
+            }
         };
         // The encoded stream, split into frames, and when it last moved.
         let last = Arc::new(Mutex::new(Instant::now()));
@@ -980,21 +1134,17 @@ impl Capture for LinuxScreen {
             frames_tx.clone(),
             last.clone(),
         )
-        .inspect_err(|_| {
-            let _ = producer.kill();
-            let _ = producer.wait();
-        })?;
+        .inspect_err(|_| close_portal())?;
         let generation = Arc::new(AtomicBool::new(false));
         if let Err(e) = relay(
-            &mut producer,
+            &mut producer.0,
             &input,
             live.clone(),
             frames_tx.clone(),
             generation.clone(),
         ) {
             live.stop();
-            let _ = producer.kill();
-            let _ = producer.wait();
+            close_portal();
             return Err(e);
         }
         // The sound, when agreed: its own ffmpeg; one that cannot start
@@ -1024,12 +1174,15 @@ impl Capture for LinuxScreen {
             None => (None, Origin::Screencopy),
         };
         let running = Arc::new(Mutex::new(Running {
-            children: vec![producer],
+            producer: Some(producer),
             encoder: live,
             portal,
             generation,
             sound,
         }));
+
+        let restarting = Arc::new(tokio::sync::Mutex::new(()));
+        let launching = Arc::new(Launching::default());
 
         // A capture that produces nothing has stalled, since `keepalive-time`
         // keeps a still screen producing frames: it is started again.
@@ -1037,11 +1190,21 @@ impl Capture for LinuxScreen {
             let this = self.clone();
             let (running, stopping, frames_tx) =
                 (running.clone(), stopping.clone(), frames_tx.clone());
+            let (restarting, launching) = (restarting.clone(), launching.clone());
             let settings = settings.clone();
             std::thread::Builder::new()
                 .name("screen-watchdog".into())
                 .spawn(move || {
-                    this.watch_capture(&source, &settings, &running, &stopping, &frames_tx, &last);
+                    this.watch_capture(
+                        &source,
+                        &settings,
+                        &running,
+                        &restarting,
+                        &launching,
+                        &stopping,
+                        &frames_tx,
+                        &last,
+                    );
                 })
                 .map_err(|_| RefuseReason::NoEncoder)?;
         }
@@ -1066,7 +1229,9 @@ impl Capture for LinuxScreen {
         }
 
         // Control: a keyframe from the encoder started again; a stop ends
-        // the processes, the session and the notification.
+        // the processes, the session and the notification, a producer that
+        // was just being started again among them. Only then does it let go
+        // of the channel, which says that the capture has ended.
         {
             let running = running.clone();
             let handle = self.handle.clone();
@@ -1078,20 +1243,19 @@ impl Capture for LinuxScreen {
                     }
                 }
                 stopping.store(true, Ordering::SeqCst);
+                launching.stop();
                 let portal = {
                     let mut r = lock(&running);
                     r.generation.store(true, Ordering::SeqCst);
-                    for child in &mut r.children {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                    }
+                    drop(r.producer.take());
                     r.encoder.stop();
                     drop(r.sound.take());
                     r.portal.take()
                 };
                 if let Some(p) = portal {
-                    let _ = p.session.close().await;
+                    p.close().await;
                 }
+                drop(restarting.lock().await);
                 let id = lock(&notification).take();
                 if let Some(id) = id {
                     handle.spawn(close_notification(id));
@@ -1760,6 +1924,9 @@ mod helper {
         }
     }
 }
+
+#[cfg(test)]
+mod portal_tests;
 
 #[cfg(test)]
 mod tests {

@@ -10,19 +10,20 @@ use std::time::Duration;
 
 use ligatured::daemon::Daemon;
 use ligatured::screen::{
-    AudioPacket, CastSource, EncodedFrame, FakeCapture, FakePresenter, ScreenSync, ShareControl,
-    Viewed, Watching,
+    AudioPacket, CastSource, EncodedFrame, FakeCapture, FakePresenter, MAX_RECEIVED, ScreenSync,
+    ShareControl, Viewed, Watching,
 };
-use lp_core::camera::{CAMERA_TYPE, Camera, Facing, camera_params};
+use lp_core::camera::{CAMERA_TYPE, Camera, CameraMessage, Facing, camera_params};
 use lp_core::facts::Role;
 use lp_core::paths::Locations;
 use lp_core::screen::{
-    AudioFormat, Format, Offer, SCREEN_TYPE, ScreenParams, SourceKind, Start, StopReason,
+    AudioFormat, Format, Offer, SCREEN_TYPE, ScreenMessage, ScreenParams, SourceKind, Start,
+    StopReason,
 };
 use lp_core::wire::Timestamp;
 use lp_identity::cross_signing::PersonKeys;
 use lp_identity::facts;
-use lp_transport::manager::Event;
+use lp_transport::manager::{Event, open_on};
 
 fn at(offset: i64) -> Timestamp {
     Timestamp::from_unix(1_760_000_000 + offset).unwrap()
@@ -91,6 +92,11 @@ fn cameras() -> Vec<Camera> {
 /// A sharer with two cameras and a microphone, and a viewer that takes up to
 /// 1280 by 720, plays mono Opus and presents.
 async fn pair() -> Pair {
+    pair_sharing(cameras()).await
+}
+
+/// The same, the sharer with these `cameras`.
+async fn pair_sharing(cameras: Vec<Camera>) -> Pair {
     let alice = PersonKeys::generate().unwrap();
     let person = facts::person_fact(&alice, "Alice", 1, at(0)).unwrap();
     let mut daemons = Vec::new();
@@ -124,7 +130,7 @@ async fn pair() -> Pair {
     }
     let (viewer, viewer_events, viewer_dir) = daemons.pop().unwrap();
     let (sharer, sharer_events, sharer_dir) = daemons.pop().unwrap();
-    let capture = FakeCapture::of_cameras(cameras());
+    let capture = FakeCapture::of_cameras(cameras);
     capture.set_audio_encodes(vec![AudioFormat::OPUS_MONO]);
     let sharer_sync = sharer.attach_camera(Some(capture.clone()), None, None);
     let presenter = FakePresenter::new();
@@ -405,7 +411,7 @@ async fn a_camera_is_presented_and_a_cast_one_is_presented_or_shown() {
         .unwrap_err();
     assert!(err.to_string().contains("does not show casts"), "{err}");
     let (offers_tx, mut offers) = tokio::sync::mpsc::unbounded_channel::<(_, Offer)>();
-    p.viewer_sync.set_on_offer(Arc::new(move |peer, offer| {
+    p.viewer_sync.set_on_offer(Arc::new(move |peer, offer, _| {
         let _ = offers_tx.send((peer, offer));
     }));
     p.viewer_sync.advertise().await;
@@ -631,4 +637,137 @@ async fn cameras_over_the_control_socket() {
     stop.key = Some(viewer_key);
     let _: Empty = sharer_client.request(stop).await.unwrap();
     assert_eq!(casting.await.unwrap().reason, StopReason::Sharer);
+}
+
+/// A stop on the device whose camera and microphone are in use ends both at
+/// once although the viewer has stopped reading, here while it is the
+/// microphone's sound that waits to be written, asked over the control
+/// socket and by the platform's own notification.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_ends_the_camera_and_microphone_of_a_viewer_that_reads_nothing() {
+    use ligatured::control::{Client, Empty, Request, serve, types};
+    let p = pair().await;
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("control.sock");
+    let _server = serve(p.sharer.clone(), &socket).unwrap();
+    let conn = p
+        .viewer
+        .manager()
+        .peer(p.sharer.binding().public())
+        .expect("connected");
+    for by_notification in [false, true] {
+        let mut stream = open_on(&conn, CAMERA_TYPE).await.unwrap();
+        let start = Start {
+            formats: vec![Format::H264],
+            ..start(Some("back"), true)
+        };
+        stream
+            .send(&CameraMessage::from_screen(ScreenMessage::Start(start)))
+            .await
+            .unwrap();
+        let answer = stream.recv::<CameraMessage>().await.unwrap();
+        let Some(ScreenMessage::Started(started)) = answer.map(CameraMessage::into_screen) else {
+            panic!("not started");
+        };
+        assert_eq!(started.audio, Some(AudioFormat::OPUS_MONO));
+        // More sound than the stream takes while nobody reads it.
+        for i in 1..=40 {
+            assert!(p.capture.emit_audio(
+                "back",
+                AudioPacket {
+                    at: i,
+                    bytes: vec![3; 100_000],
+                }
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(p.capture.running(), vec!["back".to_owned()]);
+
+        let before = p.capture.stops();
+        if by_notification {
+            p.capture.end("back", StopReason::Sharer);
+        } else {
+            let mut client = Client::connect(&socket).await.unwrap();
+            let _: Empty = client
+                .request(Request::new(types::CAMERA_STOP, 0))
+                .await
+                .unwrap();
+            assert!(p.capture.running().is_empty(), "stopped means stopped");
+        }
+        until("the camera and the microphone are let go", || {
+            p.capture.stops() == before + 1 && p.sharer_sync.status().sharing.is_empty()
+        })
+        .await;
+        drop(stream);
+    }
+}
+
+/// Several cameras of one device are presented at once, and the next is
+/// refused as busy until one of them has ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn several_cameras_of_one_device_are_presented_and_no_more() {
+    let many: Vec<Camera> = (0..=MAX_RECEIVED)
+        .map(|i| Camera {
+            id: format!("cam-{i}"),
+            ..cameras()[1].clone()
+        })
+        .collect();
+    let p = pair_sharing(many).await;
+    let viewer_key = *p.viewer.binding().public();
+    let cast = async |i: usize| {
+        let source = CastSource {
+            display: Some(format!("cam-{i}")),
+            present: true,
+            ..CastSource::default()
+        };
+        p.sharer_sync.cast(&viewer_key, source, false).await
+    };
+    let mut casts = Vec::new();
+    for i in 0..MAX_RECEIVED {
+        casts.push(cast(i).await.unwrap());
+    }
+    let all = u32::try_from(MAX_RECEIVED).unwrap();
+    until("every camera is presented", || p.presenter.running() == all).await;
+    let err = cast(MAX_RECEIVED).await.unwrap_err();
+    assert!(err.to_string().contains("busy"), "{err}");
+    assert_eq!(p.presenter.running(), all);
+    assert_eq!(p.capture.running().len(), MAX_RECEIVED);
+
+    // The receiver's stop ends them all, and there is room again. It answers
+    // once what presents them has ended, which takes a moment.
+    p.presenter.end_slowly(Duration::from_millis(100));
+    let outcome = p
+        .viewer_sync
+        .stop_and_wait(None, Duration::from_secs(5))
+        .await;
+    assert_eq!(outcome.asked, MAX_RECEIVED);
+    assert!(outcome.running.is_empty(), "{outcome:?}");
+    for casting in casts {
+        assert_eq!(casting.ended.await.unwrap(), StopReason::Viewer);
+    }
+    assert_eq!(p.presenter.running(), 0, "stopped means let go of");
+    assert!(p.viewer_sync.status().watching.is_empty());
+    cast(MAX_RECEIVED).await.unwrap();
+
+    // A caster that goes away leaves its places free, all of them, for when
+    // it is back under the same key.
+    p.sharer.manager().drop_peer(&viewer_key);
+    until("nothing is received", || {
+        p.viewer_sync.status().watching.is_empty() && p.presenter.running() == 0
+    })
+    .await;
+    p.sharer
+        .manager()
+        .connect(p.viewer.manager().endpoint().local_addr().unwrap())
+        .await
+        .unwrap();
+    until("the viewer's offer is seen again", || {
+        p.sharer.registry().peers_offering(CAMERA_TYPE).len() == 1
+    })
+    .await;
+    for i in 0..MAX_RECEIVED {
+        cast(i).await.unwrap();
+    }
+    let err = cast(MAX_RECEIVED).await.unwrap_err();
+    assert!(err.to_string().contains("busy"), "{err}");
 }

@@ -351,7 +351,7 @@
         "reason": {
           "type": "string",
           "enum": ["consent", "no-encoder", "no-display", "busy", "declined", "no-decoder"],
-          "description": "consent: the platform's consent was not given, or not in time. no-encoder: no encoder for any of the formats offered. no-display: no display or window with that id. busy: a share of this source already runs, or the receiver already shows one. declined: nobody at the receiver took the offer within a minute, or the person closed it. no-decoder: the receiver decodes none of the formats offered."
+          "description": "consent: the platform's consent was not given, or not in time. no-encoder: no encoder for any of the formats offered. no-display: no display or window with that id. busy: a share of this source already runs, or the receiver already has as many casts from this device as it takes, waiting or running. declined: nobody at the receiver took the offer within a minute, or the person closed it. no-decoder: the receiver decodes none of the formats offered."
         }
       }
     },

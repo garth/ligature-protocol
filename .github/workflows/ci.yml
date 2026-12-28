@@ -57,7 +57,7 @@ jobs:
         with:
           workspaces: impl
       - name: cargo-llvm-cov
-        run: cargo install cargo-llvm-cov@0.9.1 --locked
+        run: cargo install cargo-llvm-cov@0.9.4 --locked
       - name: The tests under coverage, failing below the floors
         run: scripts/coverage.sh
       - uses: actions/upload-artifact@v7

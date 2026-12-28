@@ -75,8 +75,9 @@ release workflow publishes the section as the release notes with the installers.
   when the device watching it has stopped reading. `lpctl screen stop` and `lpctl camera
   stop` answer once the capture has ended, and otherwise name what still runs. They also end
   a share that is still starting and a cast that waits for its answer, which `lpctl screen
-  status` and `lpctl camera status` now list. On Linux a capture that does not start within
-  three seconds is ended, and a stop ends one that is still starting again.
+  status` and `lpctl camera status` now list. On Linux, where the
+  screen is captured without the desktop portal, a capture that says nothing within three
+  seconds of its start is ended, and a stop ends one that is being started again.
 - Stopping a received camera, or closing the window that shows a share, ends it at once on
   the receiving device when the sharing device has stopped reading.
 - A click in a watched display goes to that display or nowhere. With two or more displays of

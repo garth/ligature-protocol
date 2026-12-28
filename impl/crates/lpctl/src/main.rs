@@ -1193,6 +1193,21 @@ fn camera_next_steps(presents: bool, active: bool) -> String {
     next_steps(&steps)
 }
 
+/// How a share that has not started yet reads: a cast still waiting for its
+/// answer or its window, or a capture on its way up.
+fn starting_summary(starting: &ligatured::screen::Starting) -> String {
+    let source = match &starting.source.id {
+        id if id.is_empty() => "being picked".to_owned(),
+        id => id.clone(),
+    };
+    format!(
+        "starting to {} {} {source} to {}…",
+        if starting.cast { "cast" } else { "share" },
+        starting.source.kind,
+        starting.peer.fingerprint()
+    )
+}
+
 /// How a share's settings read: the source, the size, the rate, the format
 /// and the sound.
 fn started_summary(started: &lp_core::screen::Started) -> String {
@@ -1375,7 +1390,10 @@ async fn camera(client: &mut Client, action: &CameraAction) -> Result<(), Error>
             println!("views:    {}", s.views);
             println!("receives: {}", s.receives);
             println!("presents: {}", s.presents);
-            let active = !s.sharing.is_empty() || !s.watching.is_empty();
+            let active = !s.sharing.is_empty() || !s.starting.is_empty() || !s.watching.is_empty();
+            for starting in &s.starting {
+                println!("{}", starting_summary(starting));
+            }
             for share in &s.sharing {
                 println!(
                     "{} camera {} to {}…, {} frames, {} dropped{}",
@@ -1592,7 +1610,10 @@ async fn screen(client: &mut Client, action: &ScreenAction) -> Result<(), Error>
             println!("shares:   {}", s.shares);
             println!("views:    {}", s.views);
             println!("receives: {}", s.receives);
-            let active = !s.sharing.is_empty() || !s.watching.is_empty();
+            let active = !s.sharing.is_empty() || !s.starting.is_empty() || !s.watching.is_empty();
+            for starting in &s.starting {
+                println!("{}", starting_summary(starting));
+            }
             let offered = !s.offered.is_empty();
             for share in s.sharing {
                 println!(
@@ -2004,6 +2025,25 @@ mod tests {
         assert!(named.ends_with("offers:"));
         assert!(!named.contains("z6Mk"));
         assert!(caps_heading(None, &key).starts_with("z6MktXko"));
+    }
+
+    #[test]
+    fn a_share_that_is_starting_says_what_it_waits_for() {
+        let mut starting: ligatured::screen::Starting = serde_json::from_value(serde_json::json!({
+            "peer": "z6MktXkoADzaQgSWxx6t4GMKmdB6GyBAe6vvyaLmYFpatQqU",
+            "source": { "kind": "display", "id": "DP-1", "width": 1920, "height": 1080 },
+            "cast": true,
+        }))
+        .unwrap();
+        assert_eq!(
+            starting_summary(&starting),
+            "starting to cast display DP-1 to tXkoADza…"
+        );
+        starting.cast = false;
+        assert!(starting_summary(&starting).starts_with("starting to share"));
+        starting.source.kind = lp_core::screen::SourceKind::Window;
+        starting.source.id.clear();
+        assert!(starting_summary(&starting).contains("window being picked"));
     }
 
     #[test]

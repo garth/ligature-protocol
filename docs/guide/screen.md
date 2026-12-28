@@ -194,7 +194,8 @@ lpctl screen displays           # this device's own displays, and its windows on
 ```
 
 `lpctl screen stop` answers once the capture has ended, whether or not the other device is
-still responding. If something has not ended after five seconds, it names what still runs.
+still responding. If something has not ended after five seconds, it names what still runs. It
+also ends a share that is still starting and a cast the other device has not answered.
 
 A share also ends when the watching device closes its window or loses its connection. If the
 sharer's capture stalls, it is started again by itself within a few seconds, so the picture
@@ -231,6 +232,8 @@ writes its Opus packets to that file, for checking that sound arrives.
 - Screens are shared between your own devices only.
 - One device watches a display at a time: a second viewer of the same display is refused as
   busy. Another display of the same device can be shared alongside.
+- With two or more displays of a device open, they can be watched and not driven: a click
+  does not say which display it is for. Close all but one to drive it.
 - A device takes up to four casts from each other device at a time, counting one that waits
   to be taken, and refuses the next as busy. Stop one, or close its window, to make room.
 - Up to 0.2.0-alpha a whole display is shared, never a single window, and a share carries

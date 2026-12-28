@@ -733,7 +733,9 @@ async fn several_cameras_of_one_device_are_presented_and_no_more() {
     assert_eq!(p.presenter.running(), all);
     assert_eq!(p.capture.running().len(), MAX_RECEIVED);
 
-    // The receiver's stop ends them all, and there is room again.
+    // The receiver's stop ends them all, and there is room again. It answers
+    // once what presents them has ended, which takes a moment.
+    p.presenter.end_slowly(Duration::from_millis(100));
     let outcome = p
         .viewer_sync
         .stop_and_wait(None, Duration::from_secs(5))
@@ -743,14 +745,29 @@ async fn several_cameras_of_one_device_are_presented_and_no_more() {
     for casting in casts {
         assert_eq!(casting.ended.await.unwrap(), StopReason::Viewer);
     }
-    until("nothing is presented", || p.presenter.running() == 0).await;
+    assert_eq!(p.presenter.running(), 0, "stopped means let go of");
     assert!(p.viewer_sync.status().watching.is_empty());
     cast(MAX_RECEIVED).await.unwrap();
 
-    // A caster that goes away leaves its places free.
+    // A caster that goes away leaves its places free, all of them, for when
+    // it is back under the same key.
     p.sharer.manager().drop_peer(&viewer_key);
     until("nothing is received", || {
-        p.viewer_sync.status().watching.is_empty()
+        p.viewer_sync.status().watching.is_empty() && p.presenter.running() == 0
     })
     .await;
+    p.sharer
+        .manager()
+        .connect(p.viewer.manager().endpoint().local_addr().unwrap())
+        .await
+        .unwrap();
+    until("the viewer's offer is seen again", || {
+        p.sharer.registry().peers_offering(CAMERA_TYPE).len() == 1
+    })
+    .await;
+    for i in 0..MAX_RECEIVED {
+        cast(i).await.unwrap();
+    }
+    let err = cast(MAX_RECEIVED).await.unwrap_err();
+    assert!(err.to_string().contains("busy"), "{err}");
 }

@@ -132,7 +132,8 @@ lpctl camera stop "Pixel 8 Pro"  # or only those with one device
 
 The stop answers once the camera and the microphone are off, whether or not the other
 device is still responding. If something has not ended after five seconds, it names what
-still runs.
+still runs. It also ends a camera that is still starting and a cast the other device has not
+answered.
 
 `lpctl camera start` writes the stream to a file instead of a window, to check that a
 camera arrives:

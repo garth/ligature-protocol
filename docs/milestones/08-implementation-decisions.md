@@ -170,8 +170,11 @@ back with persistence until revoked and is kept in the store's `local_settings` 
 **A shared display has a region for input.** A viewer drives with positions as fractions of
 the shared display, while the injector places the pointer in fractions of the whole layout.
 The capture reports where the display lies (`Capture::region`), and the screen sync sets
-that region on the input sync for the viewer's key while the share runs, so a click on a
-second monitor's picture lands on that monitor.
+that region on the input sync for the viewer's key and the display while the share runs, so
+a click on a second monitor's picture lands on that monitor. An `enter` does not name a
+display, so while one viewer watches several, neither side starts a drive with absolute
+positions: the viewer's daemon says to close all but one, and the sharer refuses the `enter`.
+A drive keeps the region it started with until it ends.
 
 **The sharing notification.** A share posts "Sharing <display> with <device>" through
 `org.freedesktop.Notifications` with a Stop sharing action, resident and without a timeout,

@@ -54,6 +54,15 @@ capture has ended, the microphone with it. `screen.stop` and `camera.stop` wait 
 seconds for that (`stop_and_wait`) and otherwise answer `still-running` with the shares that
 have not ended.
 
+**A share has one owner from its request on.** A `Claim` takes the source before the picker
+opens, the offer is sent or the capture starts, and lets it go when the capture has ended. A
+second request for the source is therefore busy from the start, and a stop reaches a share
+whichever of these it waits for. `ScreenStatus` lists what has not started yet as `starting`.
+A picked window is a `Pick`, let go of (`Capture::unpick`) unless a capture took it. On Linux
+the portal session closes and the producers are killed when their owners are dropped, and a
+stop waits for a restart under way. An offer ends when the caster's stream does, and is
+declined at once when the `lpview` started for it does not start or exits without taking it.
+
 **The desktop's receiver is `lpview`.** When an offer arrives the daemon starts `lpview
 --receive <caster>` from beside its own executable (`~/.local/bin`, or `target/debug` in a
 checkout), passing its data and runtime directories, and `lpview` takes the offer over the

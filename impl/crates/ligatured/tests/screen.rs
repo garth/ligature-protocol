@@ -1635,6 +1635,50 @@ async fn a_window_picked_and_not_cast_is_let_go_of() {
     assert!(p.capture.picked().is_empty(), "stopped");
 }
 
+/// A share has its source until the window its picker chose is no longer
+/// shared: while the platform still closes it, and when the cast was given up
+/// with the picker open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cast_holds_its_claim_until_its_window_is_let_go_of() {
+    let p = pair().await;
+    receive_unanswered(&p).await;
+    let sharer_key = *p.sharer.binding().public();
+    let starting = || p.sharer_sync.status().starting.len();
+
+    p.capture.hold_unpicks(true);
+    let cast = casting(&p, picked_window());
+    until("the offer waits", || p.viewer_sync.offers().len() == 1).await;
+    p.viewer_sync.decline(&sharer_key).unwrap();
+    until("the offer is answered", || {
+        p.viewer_sync.offers().is_empty()
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!cast.is_finished(), "the window is still shared");
+    assert_eq!((p.capture.picked().len(), starting()), (1, 1));
+    p.capture.hold_unpicks(false);
+    assert!(cast.await.unwrap().is_err());
+    assert_eq!((p.capture.picked().len(), starting()), (0, 0));
+
+    // A picker left open would keep a failed test from ending.
+    struct LetGo(Arc<FakeCapture>);
+    impl Drop for LetGo {
+        fn drop(&mut self) {
+            self.0.hold_picks(false);
+        }
+    }
+    let _let_go = LetGo(p.capture.clone());
+    p.capture.hold_picks(true);
+    let cast = casting(&p, picked_window());
+    until("the picker is open", || p.capture.picked().len() == 1).await;
+    cast.abort();
+    assert!(cast.await.unwrap_err().is_cancelled());
+    assert_eq!(starting(), 1, "the picker is still open");
+    p.capture.hold_picks(false);
+    until("the window is let go of", || p.capture.picked().is_empty()).await;
+    until("nothing starts", || starting() == 0).await;
+}
+
 /// When a message was cut short nothing is written behind it: the viewer
 /// finds the stream reset, and never a message made of two.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1660,11 +1704,10 @@ async fn nothing_follows_a_message_that_was_cut_short() {
     assert!(matches!(error, lp_core::Error::Transport(_)), "{error:?}");
 }
 
-/// A viewer whose sharer has stopped reading is not held up by what it asks
-/// of it: its own stop ends the share here.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_stop_ends_a_share_whose_sharer_reads_nothing() {
-    let p = pair().await;
+/// Watches a sharer that keeps the stream and reads nothing after the
+/// `start`, and asks it for a keyframe that does not leave. The stream is
+/// returned: dropping it would tell the viewer.
+async fn watch_and_ask_in_vain(p: &Pair) -> (Watching, FramedStream) {
     let sharer_key = *p.sharer.binding().public();
     let (held_tx, mut held) = tokio::sync::mpsc::unbounded_channel::<FramedStream>();
     p.sharer.manager().on_stream(
@@ -1689,22 +1732,48 @@ async fn a_stop_ends_a_share_whose_sharer_reads_nothing() {
             })
         }),
     );
+    let connection = p.viewer.manager().peer(&sharer_key).unwrap();
+    connection.raw().set_send_window(10_000_000);
     let watching = p
         .viewer_sync
         .watch(&sharer_key, start(Some("DP-1")))
         .await
         .unwrap();
-    let _held = held.recv().await.expect("the sharer keeps the stream");
-    // More requests than the stream takes unread.
-    for _ in 0..60_000 {
-        watching.control.send(ShareControl::Keyframe).unwrap();
-    }
+    let held = held.recv().await.expect("the sharer keeps the stream");
+    // As when the sharer has left all it may be sent unread.
+    connection.raw().set_send_window(0);
+    watching.control.send(ShareControl::Keyframe).unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    (watching, held)
+}
+
+/// A viewer whose sharer has stopped reading is not held up by what it asks
+/// of it: a stop ends the share here at once, and so does the viewer going.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_ends_a_share_whose_sharer_reads_nothing() {
+    let p = pair().await;
+    let sharer_key = *p.sharer.binding().public();
+    let at_once = Duration::from_millis(500);
+
+    let (mut watching, mut held) = watch_and_ask_in_vain(&p).await;
     let outcome = p
         .viewer_sync
-        .stop_and_wait(Some(&sharer_key), Duration::from_secs(20))
+        .stop_and_wait(Some(&sharer_key), at_once)
         .await;
     assert_eq!(outcome.asked, 1);
     assert!(outcome.running.is_empty(), "{outcome:?}");
+    assert_eq!(stopped_with(&mut watching).await, StopReason::Viewer);
+    let error = held.recv::<ScreenMessage>().await.unwrap_err();
+    assert!(error.to_string().contains("reset"), "{error}");
+
+    let (watching, _held) = watch_and_ask_in_vain(&p).await;
+    drop(watching);
+    let gone = std::time::Instant::now();
+    until("the share ends", || {
+        p.viewer_sync.status().watching.is_empty()
+    })
+    .await;
+    assert!(gone.elapsed() < at_once, "{:?}", gone.elapsed());
 }
 
 /// A cast nothing will show is declined at once, and the next one offered.
@@ -1802,4 +1871,55 @@ async fn a_click_lands_on_the_one_display_watched_or_nowhere() {
         .await
         .unwrap();
     assert_eq!(inject.begun(), [(0.75, 0.5)], "the side display's middle");
+}
+
+/// A viewer that has closed one of two displays drives the other at once,
+/// also while the capture of the first takes its time to end: that one stays
+/// claimed until it has.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_closed_display_no_longer_counts_for_a_click() {
+    use ligatured::input::FakeInject;
+    use lp_core::input::{Enter, INPUT_TYPE, Region};
+    let p = pair().await;
+    let sharer_key = *p.sharer.binding().public();
+    let inject = FakeInject::new(4480, 1440);
+    p.sharer.attach_input(None, Some(inject.clone()));
+    let input = p.viewer.attach_input(None, None);
+    until("the viewer sees the sharer's input", || {
+        p.viewer.registry().peers_offering(INPUT_TYPE).len() == 1
+    })
+    .await;
+    let main = Region {
+        x: 0.0,
+        y: 0.0,
+        width: 0.5,
+        height: 1.0,
+    };
+    p.capture.set_region("DP-1", main);
+    p.capture.set_region("HDMI-A-1", Region { x: 0.5, ..main });
+    let watch = |display| p.viewer_sync.watch(&sharer_key, start(Some(display)));
+    let _side = watch("HDMI-A-1").await.unwrap();
+    let main = watch("DP-1").await.unwrap();
+    until("both run", || p.sharer_sync.status().sharing.len() == 2).await;
+
+    p.capture.hold_stops(true);
+    main.control.send(ShareControl::Stop).unwrap();
+    until("the capture is told", || p.capture.stops() == 1).await;
+    // The stream is closed a moment later.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    input
+        .drive(sharer_key, Enter::absolute(0.5, 0.5))
+        .await
+        .unwrap();
+    assert_eq!(inject.begun(), [(0.75, 0.5)], "the side display's middle");
+    assert_eq!(p.sharer_sync.status().sharing.len(), 2, "it still ends");
+    let busy = watch("DP-1").await.map(|_| ()).unwrap_err();
+    assert!(busy.to_string().contains("busy"), "{busy}");
+
+    p.capture.hold_stops(false);
+    until("one has ended", || {
+        p.sharer_sync.status().sharing.len() == 1
+    })
+    .await;
+    let _main = watch("DP-1").await.unwrap();
 }

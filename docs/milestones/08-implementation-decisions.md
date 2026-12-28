@@ -174,7 +174,9 @@ that region on the input sync for the viewer's key and the display while the sha
 a click on a second monitor's picture lands on that monitor. An `enter` does not name a
 display, so while one viewer watches several, neither side starts a drive with absolute
 positions: the viewer's daemon says to close all but one, and the sharer refuses the `enter`.
-A drive keeps the region it started with until it ends.
+The region goes when the share's stream ends, also while the capture still takes its time to
+end, so the display left can be driven at once. A drive keeps the region it started with until
+it ends.
 
 **The sharing notification.** A share posts "Sharing <display> with <device>" through
 `org.freedesktop.Notifications` with a Stop sharing action, resident and without a timeout,

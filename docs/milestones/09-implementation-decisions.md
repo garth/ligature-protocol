@@ -58,9 +58,13 @@ have not ended.
 opens, the offer is sent or the capture starts, and lets it go when the capture has ended. A
 second request for the source is therefore busy from the start, and a stop reaches a share
 whichever of these it waits for. `ScreenStatus` lists what has not started yet as `starting`.
-A picked window is a `Pick`, let go of (`Capture::unpick`) unless a capture took it. On Linux
-the portal session closes and the producers are killed when their owners are dropped, and a
-stop waits for a restart under way. An offer ends when the caster's stream does, and is
+A picked window is a `Pick`, let go of (`Capture::unpick`) unless a capture took it, and the
+claim waits until the platform no longer shares it; a cast given up while the picker is open
+keeps its claim until the picker has closed. On Linux the portal session closes and the
+producers are killed when their owners are dropped, and a stop waits for a restart under way.
+The screencopy helper has three seconds to say what it captures (`STARTS_WITHIN`), less than
+a stop waits, and during a restart it is kept in `Launching`, where the stop ends it. An
+offer ends when the caster's stream does, and is
 declined at once when the `lpview` started for it does not start or exits without taking it.
 
 **The desktop's receiver is `lpview`.** When an offer arrives the daemon starts `lpview

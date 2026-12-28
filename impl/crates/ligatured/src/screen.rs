@@ -32,6 +32,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use futures_util::future::BoxFuture;
 use lp_core::camera::{
     CAMERA_TYPE, Camera, CameraMessage, Cameras, camera_descriptor, camera_params,
 };
@@ -292,8 +293,12 @@ pub trait Capture: Send + Sync {
         Err(RefuseReason::NoDisplay)
     }
     /// Lets go of what [`Self::pick`] chose, under the id it gave, when no
-    /// share took it over. Called after every pick, so also when one did.
-    fn unpick(&self, _id: &str) {}
+    /// share took it over. Called after every pick, so also when one did. It
+    /// is let go of at once, and the future is done when the platform no
+    /// longer shares it; dropping the future leaves that to the platform.
+    fn unpick(&self, _id: &str) -> BoxFuture<'static, ()> {
+        Box::pin(std::future::ready(()))
+    }
     /// Where `display` lies in the whole screen, for a device with several.
     fn region(&self, _display: &str) -> Option<Region> {
         None
@@ -646,12 +651,27 @@ impl Drop for Claim {
 /// unless a share has taken it over.
 struct Pick {
     capture: Arc<dyn Capture>,
-    id: String,
+    /// Gone once it is let go of.
+    id: Option<String>,
+}
+
+impl Pick {
+    /// Lets go of `pick`, if there is one, and returns when the platform no
+    /// longer shares it.
+    async fn release(pick: Option<Self>) {
+        if let Some(mut pick) = pick
+            && let Some(id) = pick.id.take()
+        {
+            pick.capture.unpick(&id).await;
+        }
+    }
 }
 
 impl Drop for Pick {
     fn drop(&mut self) {
-        self.capture.unpick(&self.id);
+        if let Some(id) = &self.id {
+            drop(self.capture.unpick(id));
+        }
     }
 }
 
@@ -828,34 +848,31 @@ impl ScreenSync {
     #[must_use]
     pub fn status(&self) -> ScreenStatus {
         let params = self.params();
-        // Before the rest: a lock taken there lasts as long as the expression.
-        let starting = lock(&self.sharing)
-            .values()
-            .filter(|s| s.started.is_none())
-            .map(|s| Starting {
-                peer: s.peer,
-                source: s.source.clone(),
-                cast: s.cast,
-            })
-            .collect();
+        // Under one lock, so that a share is in one of the two lists.
+        let (mut starting, mut sharing) = (Vec::new(), Vec::new());
+        for s in lock(&self.sharing).values() {
+            match s.started.clone() {
+                None => starting.push(Starting {
+                    peer: s.peer,
+                    source: s.source.clone(),
+                    cast: s.cast,
+                }),
+                Some(started) => sharing.push(Sharing {
+                    peer: s.peer,
+                    started,
+                    frames: s.frames,
+                    dropped: s.dropped,
+                    audio: s.audio,
+                    cast: s.cast,
+                }),
+            }
+        }
         ScreenStatus {
             shares: params.shares,
             views: params.views,
             receives: params.receives,
             presents: params.presents,
-            sharing: lock(&self.sharing)
-                .values()
-                .filter_map(|s| {
-                    Some(Sharing {
-                        peer: s.peer,
-                        started: s.started.clone()?,
-                        frames: s.frames,
-                        dropped: s.dropped,
-                        audio: s.audio,
-                        cast: s.cast,
-                    })
-                })
-                .collect(),
+            sharing,
             starting,
             watching: lock(&self.watching)
                 .values()
@@ -1191,67 +1208,92 @@ impl ScreenSync {
         let mut pick = None;
         if picking {
             let picker = capture.clone();
-            chosen = tokio::task::spawn_blocking(move || picker.pick(SourceKind::Window))
-                .await
-                .map_err(|_| Error::Io("the window picker did not answer".to_owned()))?
-                .map_err(|reason| {
-                    Error::Refused(format!("no window was picked to cast: {reason}"))
-                })?;
-            pick = Some(Pick {
-                capture: capture.clone(),
-                id: chosen.id.clone(),
+            // The claim goes along, so that it lasts as long as the picker
+            // does even when nobody waits for this cast any more.
+            let picker = tokio::task::spawn_blocking(move || {
+                let picked = picker.pick(SourceKind::Window).map(|source| {
+                    let pick = Pick {
+                        capture: picker,
+                        id: Some(source.id.clone()),
+                    };
+                    (pick, source)
+                });
+                (picked, claim)
             });
-            if !claim.settle(&chosen) {
+            let picked;
+            (picked, claim) = picker
+                .await
+                .map_err(|_| Error::Io("the window picker did not answer".to_owned()))?;
+            let (held, source) = picked.map_err(|reason| {
+                Error::Refused(format!("no window was picked to cast: {reason}"))
+            })?;
+            pick = Some(held);
+            chosen = source;
+        }
+        let asked = async {
+            if picking && !claim.settle(&chosen) {
                 return Err(Error::Refused(format!("{} is already shared", chosen.id)));
             }
-        }
-        let offer = Offer {
-            source: chosen.clone(),
-            formats: params.encodes.clone(),
-            max_frame_rate: MAX_FRAME_RATE,
-            audio: if audio {
-                params.audio_encodes.clone()
-            } else {
-                Vec::new()
-            },
-            present: source.present,
-        };
-        if !offer.formats.iter().any(|f| receiver.decodes.contains(f)) {
-            return Err(Error::Chain(
-                "no picture format that this device encodes and the other decodes".to_owned(),
-            ));
-        }
-        let offered = async {
-            let mut stream = self.open(peer).await?;
-            self.send(&mut stream, ScreenMessage::Offer(offer)).await?;
-            let answer =
-                tokio::time::timeout(OFFER_TIMEOUT + START_TIMEOUT, self.recv(&mut stream))
-                    .await
-                    .map_err(|_| Error::Transport(format!("{name} did not answer the offer")))??;
-            Ok::<_, Error>((stream, answer))
-        };
-        // Stopped while it waits, the stream goes, which withdraws the offer.
-        let (mut stream, answer) = tokio::select! {
-            biased;
-            _ = stop.recv() => return Err(stopped()),
-            answered = offered => answered?,
-        };
-        let start = match answer {
-            Some(ScreenMessage::Start(start)) => start,
-            Some(ScreenMessage::Refused(Refused { reason })) => {
-                return Err(Error::Refused(not_taken(&name, reason)));
+            let offer = Offer {
+                source: chosen.clone(),
+                formats: params.encodes.clone(),
+                max_frame_rate: MAX_FRAME_RATE,
+                audio: if audio {
+                    params.audio_encodes.clone()
+                } else {
+                    Vec::new()
+                },
+                present: source.present,
+            };
+            if !offer.formats.iter().any(|f| receiver.decodes.contains(f)) {
+                return Err(Error::Chain(
+                    "no picture format that this device encodes and the other decodes".to_owned(),
+                ));
             }
-            other => {
-                stream.reset(lp_core::frame::MALFORMED_CODE);
-                return Err(Error::Transport(format!(
-                    "{peer} answered the offer with {other:?}"
-                )));
+            let offered = async {
+                let mut stream = self.open(peer).await?;
+                self.send(&mut stream, ScreenMessage::Offer(offer)).await?;
+                let answer =
+                    tokio::time::timeout(OFFER_TIMEOUT + START_TIMEOUT, self.recv(&mut stream))
+                        .await
+                        .map_err(|_| {
+                            Error::Transport(format!("{name} did not answer the offer"))
+                        })??;
+                Ok::<_, Error>((stream, answer))
+            };
+            // Stopped while it waits, the stream goes, which withdraws the offer.
+            let (mut stream, answer) = tokio::select! {
+                biased;
+                _ = stop.recv() => return Err(stopped()),
+                answered = offered => answered?,
+            };
+            let start = match answer {
+                Some(ScreenMessage::Start(start)) => start,
+                Some(ScreenMessage::Refused(Refused { reason })) => {
+                    return Err(Error::Refused(not_taken(&name, reason)));
+                }
+                other => {
+                    stream.reset(lp_core::frame::MALFORMED_CODE);
+                    return Err(Error::Transport(format!(
+                        "{peer} answered the offer with {other:?}"
+                    )));
+                }
+            };
+            Ok((stream, start))
+        }
+        .await;
+        let (mut stream, start) = match asked {
+            Ok(asked) => asked,
+            Err(e) => {
+                // The claim outlasts the window.
+                Pick::release(pick).await;
+                return Err(e);
             }
         };
         let starting = self
             .start_share(&capture, peer, &chosen, kind, &start, true)
             .await;
-        drop(pick);
+        Pick::release(pick).await;
         let (settings, share) = match starting {
             Ok(started) => started,
             Err(reason) => {
@@ -1530,8 +1572,8 @@ impl ScreenSync {
                                     // The viewer is behind: drop until a keyframe arrives
                                     // and the queue has room, asking for one now.
                                     waiting_key = true;
-                                    if !self.ask_keyframe(&mut stream).await {
-                                        break StopReason::Error;
+                                    if let Some(reason) = self.ask_keyframe(&mut stream, &frames, &mut control).await {
+                                        break reason;
                                     }
                                 }
                                 Err(mpsc::error::TrySendError::Closed(_)) => {
@@ -1567,8 +1609,8 @@ impl ScreenSync {
                 wanted = control.recv() => {
                     match wanted {
                         Some(ShareControl::Keyframe) => {
-                            if !self.ask_keyframe(&mut stream).await {
-                                break StopReason::Error;
+                            if let Some(reason) = self.ask_keyframe(&mut stream, &frames, &mut control).await {
+                                break reason;
                             }
                         }
                         Some(ShareControl::Stop) | None => {
@@ -2010,17 +2052,44 @@ impl ScreenSync {
         stream.finish();
     }
 
-    /// Asks the sharer for a keyframe; false when the share is over, since the
-    /// stream failed or, reset here, takes nothing: the sharer has stopped
-    /// reading it.
-    async fn ask_keyframe(&self, stream: &mut FramedStream) -> bool {
-        match tokio::time::timeout(PARTING, self.send(stream, ScreenMessage::Keyframe)).await {
-            Ok(sent) => sent.is_ok(),
-            Err(_) => {
-                stream.reset(lp_core::frame::REFUSED_CODE);
-                false
+    /// Asks the sharer for a keyframe, once for all the requests that wait on
+    /// `control`. Returns why the share is over when it is: the viewer
+    /// stopped it or let go of its `frames`, which cuts the request short, or
+    /// the sharer does not take it. The stream is then closed already.
+    async fn ask_keyframe(
+        &self,
+        stream: &mut FramedStream,
+        frames: &mpsc::Sender<Viewed>,
+        control: &mut mpsc::UnboundedReceiver<ShareControl>,
+    ) -> Option<StopReason> {
+        loop {
+            match control.try_recv() {
+                Ok(ShareControl::Keyframe) => {}
+                Err(mpsc::error::TryRecvError::Empty) => break,
+                Ok(ShareControl::Stop) | Err(mpsc::error::TryRecvError::Disconnected) => {
+                    self.part(stream, StopReason::Viewer).await;
+                    return Some(StopReason::Viewer);
+                }
             }
         }
+        // The keyframe asked for answers those that ask meanwhile as well.
+        let left = async {
+            tokio::select! {
+                () = async { while let Some(ShareControl::Keyframe) = control.recv().await {} } => {}
+                () = frames.closed() => {}
+            }
+        };
+        let reason = tokio::select! {
+            biased;
+            sent = self.send(stream, ScreenMessage::Keyframe) => match sent {
+                Ok(()) => return None,
+                Err(_) => StopReason::Error,
+            },
+            () = left => StopReason::Viewer,
+            () = tokio::time::sleep(PARTING) => StopReason::Error,
+        };
+        stream.reset(lp_core::frame::REFUSED_CODE);
+        Some(reason)
     }
 
     /// Says that a share ended for `reason` and ends the stream, which is
@@ -2103,7 +2172,10 @@ impl ScreenSync {
     /// Runs a share whose capture has started: sends `started`, forwards
     /// frames and sound until it ends, and cleans up; returns why it ended.
     /// The claim goes when the capture has ended, neither before, while it
-    /// still runs, nor after, while the stream is being closed. A stop that
+    /// still runs, nor after, while the stream is being closed. The region
+    /// for the viewer's input goes with the stream, or with the capture when
+    /// that ends first, and always before the claim, so that it is never
+    /// another share's of the same source. A stop that
     /// came while the capture started is the first on `stop`.
     async fn run_started(
         &self,
@@ -2134,17 +2206,25 @@ impl ScreenSync {
         // A capture holds its end of the control channel until it has ended,
         // the microphone and the platform's indicator with it.
         let capture = share.control.clone();
-        let captured = async {
-            capture.closed().await;
-            if let Some(input) = self.daemon.input_sync() {
-                input.set_region(peer, &id, None);
-            }
-            drop(claim);
+        let mut streaming = pin!(self.run_share(peer, &settings, stream, share, stop));
+        let streamed = tokio::select! {
+            reason = &mut streaming => Some(reason),
+            () = capture.closed() => None,
         };
-        let (reason, ()) = tokio::join!(
-            self.run_share(peer, &settings, stream, share, stop),
-            captured
-        );
+        if let Some(input) = self.daemon.input_sync() {
+            input.set_region(peer, &id, None);
+        }
+        let reason = match streamed {
+            Some(reason) => {
+                capture.closed().await;
+                drop(claim);
+                reason
+            }
+            None => {
+                drop(claim);
+                streaming.await
+            }
+        };
         // Held until here, so that the record going is not read as a stop.
         drop(stop_tx);
         tracing::info!(%peer, source = %id, %reason, "share ended");
@@ -2542,7 +2622,11 @@ pub struct FakeCapture {
     held_starts: (Mutex<bool>, std::sync::Condvar),
     waiting_starts: Mutex<usize>,
     /// The windows picked and not let go of.
-    picked: Mutex<Vec<String>>,
+    picked: Arc<Mutex<Vec<String>>>,
+    /// Whether the picker stays open until it is let go, and whether what it
+    /// chose stays shared after it was let go of.
+    held_picks: (Mutex<bool>, std::sync::Condvar),
+    held_unpicks: watch::Sender<bool>,
     /// Where each display lies, when a test says so.
     regions: Mutex<HashMap<String, Region>>,
 }
@@ -2627,7 +2711,9 @@ impl FakeCapture {
             held: watch::Sender::new(false),
             held_starts: (Mutex::new(false), std::sync::Condvar::new()),
             waiting_starts: Mutex::new(0),
-            picked: Mutex::new(Vec::new()),
+            picked: Arc::default(),
+            held_picks: (Mutex::new(false), std::sync::Condvar::new()),
+            held_unpicks: watch::Sender::new(false),
             regions: Mutex::default(),
         }
     }
@@ -2642,6 +2728,27 @@ impl FakeCapture {
     pub fn hold_starts(&self, held: bool) {
         *lock(&self.held_starts.0) = held;
         self.held_starts.1.notify_all();
+    }
+
+    fn wait_while_held((held, changed): &(Mutex<bool>, std::sync::Condvar)) {
+        drop(
+            changed
+                .wait_while(lock(held), |held| *held)
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+    }
+
+    /// Keeps the picker open, its window chosen, until this is called again
+    /// with `false`.
+    pub fn hold_picks(&self, held: bool) {
+        *lock(&self.held_picks.0) = held;
+        self.held_picks.1.notify_all();
+    }
+
+    /// Makes a picked window that is let go of stay shared until this is
+    /// called again with `false`, as a portal that is slow to close does.
+    pub fn hold_unpicks(&self, held: bool) {
+        self.held_unpicks.send_replace(held);
     }
 
     /// How many shares wait to start.
@@ -2758,14 +2865,24 @@ impl Capture for FakeCapture {
         match (kind, self.windows.first()) {
             (SourceKind::Window, Some(w)) => {
                 lock(&self.picked).push(w.id.clone());
+                Self::wait_while_held(&self.held_picks);
                 Ok(Source::window(w))
             }
             _ => Err(RefuseReason::NoDisplay),
         }
     }
 
-    fn unpick(&self, id: &str) {
-        lock(&self.picked).retain(|p| p != id);
+    fn unpick(&self, id: &str) -> BoxFuture<'static, ()> {
+        let mut held = self.held_unpicks.subscribe();
+        let (picked, id) = (self.picked.clone(), id.to_owned());
+        let let_go = move || lock(&picked).retain(|p| *p != id);
+        if !*held.borrow() {
+            let_go();
+        }
+        Box::pin(async move {
+            let _ = held.wait_for(|held| !held).await;
+            let_go();
+        })
     }
 
     fn region(&self, display: &str) -> Option<Region> {
@@ -2775,13 +2892,7 @@ impl Capture for FakeCapture {
     fn start(&self, settings: &Settings) -> Result<Share, RefuseReason> {
         {
             *lock(&self.waiting_starts) += 1;
-            let held = lock(&self.held_starts.0);
-            drop(
-                self.held_starts
-                    .1
-                    .wait_while(held, |held| *held)
-                    .unwrap_or_else(std::sync::PoisonError::into_inner),
-            );
+            Self::wait_while_held(&self.held_starts);
             *lock(&self.waiting_starts) -= 1;
         }
         if let Some(reason) = lock(&self.refuse_next).take() {
@@ -3176,6 +3287,47 @@ mod tests {
             .expect("the offer is told");
         drop(place);
         held(0).await;
+    }
+
+    /// A share that starts is in one list of the status or the other.
+    #[tokio::test]
+    async fn the_status_lists_a_share_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let locations = lp_core::paths::Locations::resolve(Some(dir.path()), None);
+        let bound = "127.0.0.1:0".parse().unwrap();
+        let (daemon, _events) = Daemon::open(locations, bound, Some("sharer")).unwrap();
+        let sync = daemon.attach_screen(None, None);
+        let source = Source {
+            kind: SourceKind::Display,
+            id: "1".to_owned(),
+            name: None,
+            app: None,
+            width: 1280,
+            height: 720,
+            scale: None,
+        };
+        let started = Started {
+            display: Some("1".to_owned()),
+            window: None,
+            format: Format::H264,
+            width: 1280,
+            height: 720,
+            frame_rate: 30,
+            audio: None,
+        };
+        let (shares, peer) = (sync.sharing.clone(), *daemon.binding().public());
+        let sharing = std::thread::spawn(move || {
+            for _ in 0..20_000 {
+                let (claim, _stops) = Claim::take(&shares, &peer, &source, false).unwrap();
+                claim.started(started.clone());
+            }
+        });
+        while !sharing.is_finished() {
+            let status = sync.status();
+            let listed = status.starting.len() + status.sharing.len();
+            assert!(listed <= 1, "one share is listed {listed} times");
+        }
+        sharing.join().unwrap();
     }
 
     #[test]

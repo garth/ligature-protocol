@@ -13,6 +13,8 @@ use zbus::wire::{ObjectPath, OwnedObjectPath, OwnedVariant, Variant};
 use super::*;
 
 const DIR_ENV: &str = "LP_PORTAL_TEST_DIR";
+/// The stand-in for the daemon's screen helper.
+const HELPER: &str = "helper";
 const SESSIONS: &str = "/org/freedesktop/portal/desktop/session";
 const REQUESTS: &str = "/org/freedesktop/portal/desktop/request";
 
@@ -198,6 +200,17 @@ fn a_picked_window_and_its_producers_end_with_the_share() {
         .expect("a stand-in");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("its mode");
     }
+    // This one says what it captures first, unless it is to be silent.
+    let path = dir.path().join(HELPER);
+    std::fs::write(
+        &path,
+        format!(
+            "#!/bin/sh\n: > \"${DIR_ENV}/{HELPER}.$$\"\n\
+             [ -e \"${DIR_ENV}/silent\" ] || echo 'LPRAW 64 64 bgr0'\nexec sleep 60\n"
+        ),
+    )
+    .expect("a stand-in");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("its mode");
     let path = std::env::var("PATH").unwrap_or_default();
     let ran = Command::new(std::env::current_exe().expect("this binary"))
         .args(["--ignored", "--exact", "--nocapture"])
@@ -208,7 +221,7 @@ fn a_picked_window_and_its_producers_end_with_the_share() {
         .spawn()
         .expect("this binary runs");
     let mut ran = Owned(ran);
-    let deadline = Instant::now() + Duration::from_secs(45);
+    let deadline = Instant::now() + Duration::from_secs(60);
     let ended = loop {
         match ran.0.try_wait().expect("its state") {
             Some(status) => break status.success(),
@@ -260,8 +273,11 @@ async fn on_the_private_bus() {
     desk.dismiss.store(false, Ordering::SeqCst);
     let window = pick().await.expect("a window");
     assert_eq!(desk.open(), 1);
-    screen.unpick(&window.id);
-    until("the unused session is closed", || desk.open() == 0).await;
+    screen.unpick(&window.id).await;
+    assert_eq!(desk.open(), 0, "the unused session is closed");
+    let window = pick().await.expect("a window");
+    drop(screen.unpick(&window.id));
+    until("a session given up on is closed", || desk.open() == 0).await;
 
     // Cast: the stand-in gives no picture, so the capture is started again,
     // and the stop comes while the portal is still being asked.
@@ -279,7 +295,8 @@ async fn on_the_private_bus() {
     };
     let gate = desk.gate.lock().await;
     let starting = screen.clone();
-    let share = tokio::task::spawn_blocking(move || starting.start(&settings))
+    let asked = settings.clone();
+    let share = tokio::task::spawn_blocking(move || starting.start(&asked))
         .await
         .expect("the start returns")
         .expect("a share");
@@ -287,7 +304,7 @@ async fn on_the_private_bus() {
         processes(&dir, "gst-launch-1.0") == (1, 1)
     })
     .await;
-    until("the capture is started again", || *lock(&desk.remotes) == 3).await;
+    until("the capture is started again", || *lock(&desk.remotes) == 4).await;
     share.control.send(ShareControl::Stop).expect("it runs");
     let early = tokio::time::timeout(Duration::from_millis(300), share.control.closed()).await;
     drop(gate);
@@ -300,4 +317,52 @@ async fn on_the_private_bus() {
     assert_eq!(processes(&dir, "ffmpeg").1, 0, "an encoder is left");
     assert_eq!(desk.open(), 0, "the session is left open");
     assert!(early.is_err(), "it said it had ended while it was starting");
+
+    a_helper_that_says_nothing_is_ended(&dir, &screen, settings).await;
+}
+
+/// On the screencopy path, whose helper says what it captures before its
+/// first picture: one that never does is waited for a while, and not at all
+/// once the share is stopped.
+async fn a_helper_that_says_nothing_is_ended(dir: &Path, screen: &LinuxScreen, settings: Settings) {
+    let silent = dir.join("silent");
+    let screen = LinuxScreen {
+        env_display: Some("wayland-of-the-test".into()),
+        helper_exe: dir.join(HELPER),
+        force_screencopy: true,
+        ..screen.clone()
+    };
+    let settings = Settings {
+        display: "DP-1".to_owned(),
+        kind: SourceKind::Display,
+        ..settings
+    };
+    let start = || {
+        let (screen, settings) = (screen.clone(), settings.clone());
+        tokio::task::spawn_blocking(move || screen.start(&settings))
+    };
+
+    // The first start: refused in less time than a stop waits.
+    std::fs::write(&silent, "").expect("a file");
+    let refused = tokio::time::timeout(Duration::from_secs(5), start())
+        .await
+        .expect("the start gives up")
+        .expect("the start returns");
+    assert_eq!(refused.map(|_| ()), Err(RefuseReason::NoDisplay));
+    assert_eq!(processes(dir, HELPER), (1, 0), "the helper is left");
+
+    // A restart: the stop ends the helper it waits for.
+    std::fs::remove_file(&silent).expect("the file goes");
+    let share = start().await.expect("the start returns").expect("a share");
+    std::fs::write(&silent, "").expect("a file");
+    until("the capture is started again", || {
+        processes(dir, HELPER) == (3, 1)
+    })
+    .await;
+    share.control.send(ShareControl::Stop).expect("it runs");
+    tokio::time::timeout(Duration::from_secs(1), share.control.closed())
+        .await
+        .expect("the capture ends at once");
+    assert_eq!(processes(dir, HELPER), (3, 0), "a helper is left");
+    assert_eq!(processes(dir, "ffmpeg").1, 0, "an encoder is left");
 }

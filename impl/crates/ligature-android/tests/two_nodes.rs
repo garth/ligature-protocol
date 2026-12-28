@@ -1281,7 +1281,7 @@ fn the_phone_watches_a_desktop_and_shares_its_own_screen() {
     let (taken_tx, taken) = std::sync::mpsc::channel();
     {
         let (sync, handle) = (desktop_sync.clone(), runtime.handle().clone());
-        desktop_sync.set_on_offer(Arc::new(move |peer, _offer| {
+        desktop_sync.set_on_offer(Arc::new(move |peer, _offer, _| {
             let (sync, taken_tx) = (sync.clone(), taken_tx.clone());
             handle.spawn(async move {
                 let _ = taken_tx.send(sync.accept(&peer, true).await);

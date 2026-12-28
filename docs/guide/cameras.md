@@ -130,6 +130,10 @@ lpctl camera stop                # stop every camera share this device runs
 lpctl camera stop "Pixel 8 Pro"  # or only those with one device
 ```
 
+The stop answers once the camera and the microphone are off, whether or not the other
+device is still responding. If something has not ended after five seconds, it names what
+still runs.
+
 `lpctl camera start` writes the stream to a file instead of a window, to check that a
 camera arrives:
 
@@ -154,6 +158,8 @@ ffplay -f h264 camera.h264
   the reasons [above](#using-another-devices-camera-as-a-webcam).
 - The phone's picture is its sensor's, which lies along the phone's long side: held upright
   it arrives on its side. Turn the phone on its side to use it as a webcam.
+- A device takes up to four cameras from each other device at a time, shown and presented
+  together, and refuses the next as busy.
 - The phone runs one camera at a time: a second request while one is on is refused as busy.
 - A camera is never driven, and the sound that comes with one is the device's microphone,
   not what the device plays.

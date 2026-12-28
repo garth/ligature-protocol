@@ -24,13 +24,15 @@ it does not go through the conversion: a capture of the camera family implements
 `ScreenSync::cameras`. `ScreenParams` gained `presents`, which only the camera's descriptor
 means anything by.
 
-**Presenting is a sink beside the viewer.** A `Presenter` makes the platform's camera device
-and takes whole frames and packets; `ScreenSync::present` watches a camera as any viewer
-does and hands what arrives to the presenter instead of to a client, so presenting needs no
-window and no `lpview`. A cast that asks to be presented (`present` in its `offer`) is taken
-by the presenter at once, with nobody asked, as any push between one person's devices is;
-it needs a receiver whose descriptor says `presents`, while a cast to be shown needs one that
-says `receives`. `presents` is advertised while the presenter says it is available.
+**Presenting is a sink beside the viewer.** A `Presenter` makes the platform's camera device and
+takes whole frames and packets; `ScreenSync::present` watches a camera as any viewer does and
+hands what arrives to the presenter instead of to a client, so presenting needs no window and no
+`lpview`. A cast that asks to be presented (`present` in its `offer`) is taken by the presenter
+at once, with nobody asked, as any push between one person's devices is; it needs a receiver
+whose descriptor says `presents`, while a cast to be shown needs one that says `receives`. Four
+cameras from one device are taken at a time, those shown and those presented counted together,
+and the next is refused `busy` ([milestone 9](09-implementation-decisions.md) has the reasons).
+`presents` is advertised while the presenter says it is available.
 
 **A camera's encoder is told what it is coding.** `Settings.kind` says camera, and the
 encoder arguments follow: x264 codes to a constant rate factor of 23 under the rate cap

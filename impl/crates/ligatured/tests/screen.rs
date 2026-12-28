@@ -14,19 +14,21 @@ use std::time::Duration;
 
 use ligatured::daemon::Daemon;
 use ligatured::screen::{
-    AudioPacket, CastSource, EncodedFrame, FakeCapture, ScreenSync, ShareControl, Viewed,
+    AudioPacket, CastSource, EncodedFrame, FakeCapture, MAX_RECEIVED, Place, ScreenSync,
+    ShareControl, Viewed, Watching,
 };
 use lp_core::capability::Manifest;
 use lp_core::facts::Role;
 use lp_core::paths::Locations;
 use lp_core::screen::{
-    AudioFormat, CHUNK_BYTES, Display, Format, Offer, RefuseReason, SCREEN_TYPE, ScreenParams,
-    SourceKind, Start, StopReason, Window,
+    AudioFormat, CHUNK_BYTES, Display, Format, Offer, RefuseReason, SCREEN_TYPE, ScreenMessage,
+    ScreenParams, Source, SourceKind, Start, Started, StopReason, Window,
 };
 use lp_core::wire::Timestamp;
 use lp_identity::cross_signing::PersonKeys;
 use lp_identity::facts;
-use lp_transport::manager::Event;
+use lp_transport::manager::{Event, open_on};
+use lp_transport::stream::FramedStream;
 
 fn at(offset: i64) -> Timestamp {
     Timestamp::from_unix(1_760_000_000 + offset).unwrap()
@@ -110,6 +112,11 @@ async fn pair() -> Pair {
 
 /// The same, the viewer decoding `decodes`.
 async fn pair_decoding(decodes: Vec<Format>) -> Pair {
+    pair_sharing(decodes, displays(), windows()).await
+}
+
+/// The same, the sharer with these `displays` and `windows`.
+async fn pair_sharing(decodes: Vec<Format>, displays: Vec<Display>, windows: Vec<Window>) -> Pair {
     let alice = PersonKeys::generate().unwrap();
     let person = facts::person_fact(&alice, "Alice", 1, at(0)).unwrap();
     let mut daemons = Vec::new();
@@ -143,7 +150,7 @@ async fn pair_decoding(decodes: Vec<Format>) -> Pair {
     }
     let (viewer, viewer_events, viewer_dir) = daemons.pop().unwrap();
     let (sharer, sharer_events, sharer_dir) = daemons.pop().unwrap();
-    let capture = FakeCapture::with_windows(displays(), windows());
+    let capture = FakeCapture::with_windows(displays, windows);
     let sharer_sync = sharer.attach_screen(Some(capture.clone()), None);
     let viewer_sync = viewer.attach_screen(
         None,
@@ -609,7 +616,7 @@ async fn a_cast_is_offered_taken_and_runs_with_sound() {
 
     // Something that shows casts is set, and the sharer learns of it.
     let (offers_tx, mut offers) = tokio::sync::mpsc::unbounded_channel::<(_, Offer)>();
-    p.viewer_sync.set_on_offer(Arc::new(move |peer, offer| {
+    p.viewer_sync.set_on_offer(Arc::new(move |peer, offer, _| {
         let _ = offers_tx.send((peer, offer));
     }));
     p.viewer_sync.advertise().await;
@@ -947,7 +954,7 @@ async fn a_cast_runs_over_the_control_socket() {
     p.capture.set_audio_encodes(vec![AudioFormat::OPUS_STEREO]);
     p.sharer_sync.advertise().await;
     let (offers_tx, mut offers) = tokio::sync::mpsc::unbounded_channel::<(_, Offer)>();
-    p.viewer_sync.set_on_offer(Arc::new(move |peer, offer| {
+    p.viewer_sync.set_on_offer(Arc::new(move |peer, offer, _| {
         let _ = offers_tx.send((peer, offer));
     }));
     p.viewer_sync.advertise().await;
@@ -1110,4 +1117,362 @@ async fn next_seen(seen: &mut tokio::sync::mpsc::UnboundedReceiver<String>) -> S
         .await
         .expect("an event in time")
         .expect("the client is live")
+}
+
+/// A frame of a megabyte: two of them are more than a stream takes from a
+/// sharer whose viewer reads nothing.
+fn large_frame() -> EncodedFrame {
+    EncodedFrame {
+        at: 1,
+        key: true,
+        bytes: vec![7; 1_000_000],
+    }
+}
+
+/// Watches `display` over a stream of the test's own and reads nothing after
+/// `started`, as a viewer that has hung does, until the sharer can write no
+/// more. The stream is returned: dropping it would tell the sharer.
+async fn watch_and_stop_reading(p: &Pair, display: &str) -> FramedStream {
+    let conn = p
+        .viewer
+        .manager()
+        .peer(p.sharer.binding().public())
+        .expect("connected");
+    let mut stream = open_on(&conn, SCREEN_TYPE).await.unwrap();
+    let start = Start {
+        formats: vec![Format::H264],
+        ..start(Some(display))
+    };
+    stream.send(&ScreenMessage::Start(start)).await.unwrap();
+    let answer = stream.recv::<ScreenMessage>().await.unwrap();
+    assert!(
+        matches!(answer, Some(ScreenMessage::Started(_))),
+        "{answer:?}"
+    );
+    fill(p, display).await;
+    stream
+}
+
+/// Sends frames on the share of `display` until its stream takes no more.
+async fn fill(p: &Pair, display: &str) {
+    until("the share is listed", || {
+        p.sharer_sync.status().sharing.len() == 1
+    })
+    .await;
+    assert!(p.capture.emit(display, large_frame()));
+    until("the first frame is written", || {
+        p.sharer_sync.status().sharing[0].frames == 1
+    })
+    .await;
+    assert!(p.capture.emit(display, large_frame()));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        p.sharer_sync.status().sharing[0].frames,
+        1,
+        "the second frame is held back"
+    );
+}
+
+/// A stop on the sharing device ends the capture at once although the viewer
+/// has stopped reading, whoever asks: the control socket's stop, which
+/// answers when the capture has ended, or the platform's own indicator. The
+/// display can be shared again straight away.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_ends_the_capture_of_a_viewer_that_reads_nothing() {
+    use ligatured::control::{Client, Empty, Request, serve, types};
+    let p = pair().await;
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("control.sock");
+    let _server = serve(p.sharer.clone(), &socket).unwrap();
+
+    let held = watch_and_stop_reading(&p, "DP-1").await;
+    let mut client = Client::connect(&socket).await.unwrap();
+    let asked = std::time::Instant::now();
+    let _: Empty = client
+        .request(Request::new(types::SCREEN_STOP, 0))
+        .await
+        .unwrap();
+    assert!(asked.elapsed() < Duration::from_secs(1), "at once");
+    assert!(p.capture.running().is_empty(), "stopped means stopped");
+    assert_eq!(p.capture.stops(), 1);
+    assert!(p.sharer_sync.status().sharing.is_empty());
+    drop(held);
+
+    // The platform's side: its notification's stop, or consent withdrawn.
+    let held = watch_and_stop_reading(&p, "DP-1").await;
+    p.capture.end("DP-1", StopReason::Sharer);
+    until("the capture is let go", || p.capture.stops() == 2).await;
+    until("nothing is shared", || {
+        p.sharer_sync.status().sharing.is_empty()
+    })
+    .await;
+    drop(held);
+}
+
+/// The same for a cast to a device that takes it and then reads nothing: the
+/// cast ends here too, with the reason, for whoever started it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_ends_a_cast_whose_receiver_reads_nothing() {
+    let p = pair().await;
+    p.viewer_sync.set_on_offer(Arc::new(|_, _, _| {}));
+    p.viewer_sync.advertise().await;
+    until("the sharer sees the viewer receive", || {
+        viewer_params_seen(&p).is_some_and(|v| v.receives)
+    })
+    .await;
+    // The receiver's own handler gives way to one that takes the offer and
+    // keeps the stream without reading it.
+    let (held_tx, mut held) = tokio::sync::mpsc::unbounded_channel::<FramedStream>();
+    p.viewer.manager().on_stream(
+        SCREEN_TYPE,
+        Arc::new(move |_, mut stream| {
+            let held = held_tx.clone();
+            Box::pin(async move {
+                let offer = stream.recv::<ScreenMessage>().await.unwrap();
+                assert!(matches!(offer, Some(ScreenMessage::Offer(_))), "{offer:?}");
+                let start = Start {
+                    formats: vec![Format::H264],
+                    ..start(None)
+                };
+                stream.send(&ScreenMessage::Start(start)).await.unwrap();
+                let _ = held.send(stream);
+            })
+        }),
+    );
+    let casting = p
+        .sharer_sync
+        .cast(
+            p.viewer.binding().public(),
+            CastSource {
+                display: Some("DP-1".to_owned()),
+                ..CastSource::default()
+            },
+            false,
+        )
+        .await
+        .unwrap();
+    let _held = held.recv().await.expect("the receiver keeps the stream");
+    fill(&p, "DP-1").await;
+    assert_eq!(p.sharer_sync.stop_sharing(), 1);
+    until("the capture stopped", || {
+        p.capture.stops() == 1 && p.capture.running().is_empty()
+    })
+    .await;
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), casting.ended)
+            .await
+            .expect("the cast ends in time")
+            .unwrap(),
+        StopReason::Sharer
+    );
+}
+
+/// A stop says what still runs: a capture that takes its time stays in the
+/// status, and in the stop's answer, until it has ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_tells_what_still_runs() {
+    let p = pair().await;
+    let sharer_key = *p.sharer.binding().public();
+    let mut watching = p
+        .viewer_sync
+        .watch(&sharer_key, start(Some("DP-1")))
+        .await
+        .unwrap();
+    until("the capture runs", || p.capture.running().len() == 1).await;
+    p.capture.hold_stops(true);
+    let outcome = p
+        .sharer_sync
+        .stop_and_wait(None, Duration::from_millis(200))
+        .await;
+    assert_eq!(outcome.asked, 1);
+    assert_eq!(outcome.running.len(), 1, "{outcome:?}");
+    assert!(
+        outcome.running[0].starts_with("the display DP-1, shared with "),
+        "{outcome:?}"
+    );
+    assert_eq!(p.sharer_sync.status().sharing.len(), 1, "it still runs");
+    // The viewer was told at once all the same.
+    assert_eq!(stopped_with(&mut watching).await, StopReason::Sharer);
+
+    p.capture.hold_stops(false);
+    let outcome = p
+        .sharer_sync
+        .stop_and_wait(None, Duration::from_secs(5))
+        .await;
+    assert!(outcome.running.is_empty(), "{outcome:?}");
+    until("nothing is shared", || {
+        p.sharer_sync.status().sharing.is_empty()
+    })
+    .await;
+    let outcome = p
+        .sharer_sync
+        .stop_and_wait(None, Duration::from_secs(5))
+        .await;
+    assert_eq!((outcome.asked, outcome.running.len()), (0, 0));
+}
+
+/// Several casts from one device are shown at once, and the next is refused
+/// as busy until one of them has ended and what showed it has gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_receiver_takes_several_casts_of_one_device_and_no_more() {
+    let many: Vec<Window> = (0..=MAX_RECEIVED)
+        .map(|i| Window {
+            id: format!("w-{i}"),
+            ..windows()[0].clone()
+        })
+        .collect();
+    let p = pair_sharing(vec![Format::H264], displays(), many).await;
+    let (sharer_key, viewer_key) = (*p.sharer.binding().public(), *p.viewer.binding().public());
+    let (offers_tx, mut offers) = tokio::sync::mpsc::unbounded_channel::<Place>();
+    p.viewer_sync.set_on_offer(Arc::new(move |_, _, place| {
+        let _ = offers_tx.send(place);
+    }));
+    p.viewer_sync.advertise().await;
+    until("the sharer sees the viewer receive", || {
+        viewer_params_seen(&p).is_some_and(|v| v.receives)
+    })
+    .await;
+    let cast = |i: usize| {
+        let caster = p.sharer_sync.clone();
+        tokio::spawn(async move {
+            let source = CastSource {
+                window: Some(format!("w-{i}")),
+                ..CastSource::default()
+            };
+            caster.cast(&viewer_key, source, false).await
+        })
+    };
+
+    // As many as there are places, side by side, every one with its picture.
+    let mut shown: Vec<(Watching, Place)> = Vec::new();
+    for i in 0..MAX_RECEIVED {
+        let casting = cast(i);
+        let place = tokio::time::timeout(Duration::from_secs(5), offers.recv())
+            .await
+            .expect("an offer in time")
+            .expect("the hook is live");
+        let watching = p.viewer_sync.accept(&sharer_key, false).await.unwrap();
+        casting.await.unwrap().unwrap();
+        shown.push((watching, place));
+    }
+    for (i, (watching, _)) in shown.iter_mut().enumerate() {
+        let id = format!("w-{i}");
+        until("the capture runs", || p.capture.running().contains(&id)).await;
+        assert!(p.capture.emit(
+            &id,
+            EncodedFrame {
+                at: 1,
+                key: true,
+                bytes: vec![1; 10 + i],
+            }
+        ));
+        assert_eq!(next_frame(watching).await.2.len(), 10 + i);
+    }
+
+    // One more is refused without anyone being asked, and nothing is
+    // captured for it.
+    let err = cast(MAX_RECEIVED).await.unwrap().unwrap_err();
+    assert!(err.to_string().contains("busy"), "{err}");
+    assert!(err.to_string().contains("stop one and try again"), "{err}");
+    assert!(offers.try_recv().is_err(), "no offer was passed on");
+    assert_eq!(p.capture.running().len(), MAX_RECEIVED);
+
+    // One ends, but its window has not closed yet: still busy. Then it has.
+    let (mut first, place) = shown.remove(0);
+    first.control.send(ShareControl::Stop).unwrap();
+    assert_eq!(stopped_with(&mut first).await, StopReason::Viewer);
+    until("one capture stopped", || p.capture.stops() == 1).await;
+    drop(first);
+    let err = cast(MAX_RECEIVED).await.unwrap().unwrap_err();
+    assert!(err.to_string().contains("busy"), "{err}");
+    drop(place);
+    let casting = cast(MAX_RECEIVED);
+    let _place = tokio::time::timeout(Duration::from_secs(5), offers.recv())
+        .await
+        .expect("an offer in time");
+    // Declined, its place is free for the next.
+    p.viewer_sync.decline(&sharer_key).unwrap();
+    let err = casting.await.unwrap().unwrap_err();
+    assert!(err.to_string().contains("declined"), "{err}");
+    drop(_place);
+    let casting = cast(0);
+    let _place = tokio::time::timeout(Duration::from_secs(5), offers.recv())
+        .await
+        .expect("an offer in time");
+    let _last = p.viewer_sync.accept(&sharer_key, false).await.unwrap();
+    casting.await.unwrap().unwrap();
+    assert_eq!(p.viewer_sync.status().watching.len(), MAX_RECEIVED);
+
+    // What this device asks to watch itself is not counted.
+    let _own = p
+        .viewer_sync
+        .watch(&sharer_key, start(Some("DP-1")))
+        .await
+        .unwrap();
+    assert_eq!(p.viewer_sync.status().watching.len(), MAX_RECEIVED + 1);
+}
+
+/// Shares that name the same source are counted, listed and stopped one by
+/// one: a caster's word on what it sends does not merge two of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn casts_that_name_one_source_are_counted_and_stopped_apart() {
+    let p = pair().await;
+    let sharer_key = *p.sharer.binding().public();
+    let (offers_tx, mut offers) = tokio::sync::mpsc::unbounded_channel::<()>();
+    p.viewer_sync.set_on_offer(Arc::new(move |_, _, _| {
+        let _ = offers_tx.send(());
+    }));
+    let conn = p
+        .sharer
+        .manager()
+        .peer(p.viewer.binding().public())
+        .expect("connected");
+    let offer = || {
+        ScreenMessage::Offer(Offer {
+            source: Source::display(&displays()[0]),
+            formats: vec![Format::H264],
+            max_frame_rate: 30,
+            audio: Vec::new(),
+            present: false,
+        })
+    };
+    let mut casts = Vec::new();
+    for _ in 0..MAX_RECEIVED {
+        let mut stream = open_on(&conn, SCREEN_TYPE).await.unwrap();
+        stream.send(&offer()).await.unwrap();
+        offers.recv().await.expect("the hook is live");
+        let taker = p.viewer_sync.clone();
+        let taking = tokio::spawn(async move { taker.accept(&sharer_key, false).await });
+        let Some(ScreenMessage::Start(asked)) = stream.recv().await.unwrap() else {
+            panic!("not started");
+        };
+        let started = Started {
+            display: Some("DP-1".to_owned()),
+            window: None,
+            format: Format::H264,
+            width: asked.width,
+            height: asked.height,
+            frame_rate: asked.frame_rate,
+            audio: None,
+        };
+        stream.send(&ScreenMessage::Started(started)).await.unwrap();
+        casts.push((stream, taking.await.unwrap().unwrap()));
+    }
+    let mut stream = open_on(&conn, SCREEN_TYPE).await.unwrap();
+    stream.send(&offer()).await.unwrap();
+    let answer = stream.recv::<ScreenMessage>().await.unwrap();
+    assert!(
+        matches!(&answer, Some(ScreenMessage::Refused(r)) if r.reason == RefuseReason::Busy),
+        "{answer:?}"
+    );
+    assert_eq!(p.viewer_sync.status().watching.len(), MAX_RECEIVED);
+    let outcome = p
+        .viewer_sync
+        .stop_and_wait(Some(&sharer_key), Duration::from_secs(5))
+        .await;
+    assert_eq!(outcome.asked, MAX_RECEIVED);
+    assert!(outcome.running.is_empty(), "{outcome:?}");
+    for (_, watching) in &mut casts {
+        assert_eq!(stopped_with(watching).await, StopReason::Viewer);
+    }
 }

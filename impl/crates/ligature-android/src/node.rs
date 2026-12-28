@@ -309,7 +309,7 @@ impl Node {
             {
                 let host = node.host.clone();
                 let daemon = node.daemon.clone();
-                screen.set_on_offer(Arc::new(move |peer, offer| {
+                screen.set_on_offer(Arc::new(move |peer, offer, _| {
                     host.screen_offered(crate::ScreenOffer {
                         peer: peer.to_string(),
                         peer_name: daemon
@@ -344,7 +344,7 @@ impl Node {
             {
                 let host = node.host.clone();
                 let daemon = node.daemon.clone();
-                camera.set_on_offer(Arc::new(move |peer, offer| {
+                camera.set_on_offer(Arc::new(move |peer, offer, _| {
                     host.screen_offered(crate::ScreenOffer {
                         peer: peer.to_string(),
                         peer_name: daemon

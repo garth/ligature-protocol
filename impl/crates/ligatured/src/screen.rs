@@ -27,12 +27,11 @@
 //! started, waiting or running.
 
 use std::collections::{HashMap, VecDeque};
-use std::pin::pin;
+use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use futures_util::future::BoxFuture;
 use lp_core::camera::{
     CAMERA_TYPE, Camera, CameraMessage, Cameras, camera_descriptor, camera_params,
 };
@@ -261,6 +260,9 @@ pub struct Share {
     pub region: Option<Region>,
 }
 
+/// What [`Capture::unpick`] returns.
+pub type Unpicking = Pin<Box<dyn Future<Output = ()> + Send>>;
+
 /// The sharer's platform: displays and windows, and a share of one.
 pub trait Capture: Send + Sync {
     /// Whether this device shares right now and the picture and audio
@@ -296,7 +298,7 @@ pub trait Capture: Send + Sync {
     /// share took it over. Called after every pick, so also when one did. It
     /// is let go of at once, and the future is done when the platform no
     /// longer shares it; dropping the future leaves that to the platform.
-    fn unpick(&self, _id: &str) -> BoxFuture<'static, ()> {
+    fn unpick(&self, _id: &str) -> Unpicking {
         Box::pin(std::future::ready(()))
     }
     /// Where `display` lies in the whole screen, for a device with several.
@@ -2872,7 +2874,7 @@ impl Capture for FakeCapture {
         }
     }
 
-    fn unpick(&self, id: &str) -> BoxFuture<'static, ()> {
+    fn unpick(&self, id: &str) -> Unpicking {
         let mut held = self.held_unpicks.subscribe();
         let (picked, id) = (self.picked.clone(), id.to_owned());
         let let_go = move || lock(&picked).retain(|p| *p != id);

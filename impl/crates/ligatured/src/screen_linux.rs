@@ -39,7 +39,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use futures_util::future::BoxFuture;
 use lp_core::Error;
 use lp_core::frame;
 use lp_core::input::Region;
@@ -53,7 +52,7 @@ use crate::clipboard_linux::select_wayland_socket;
 use crate::screen::encode::{AccessUnits, KEYFRAME_BACKSTOP, X264_QP, encoder_args, is_keyframe};
 use crate::screen::encode::{Encoder, LiveEncoder, RawInput, encodes, probe_encoder};
 use crate::screen::sound;
-use crate::screen::{Capture, Captured, Settings, Share, ShareControl};
+use crate::screen::{Capture, Captured, Settings, Share, ShareControl, Unpicking};
 
 /// The id prefix of a window the portal's picker chose for a cast, followed
 /// by its PipeWire node.
@@ -1040,7 +1039,7 @@ impl Capture for LinuxScreen {
         Ok(source)
     }
 
-    fn unpick(&self, id: &str) -> BoxFuture<'static, ()> {
+    fn unpick(&self, id: &str) -> Unpicking {
         let picked = lock(&self.picked).remove(id);
         if picked.is_some() {
             tracing::info!(%id, "the window picked was not cast");

@@ -53,11 +53,38 @@ release workflow publishes the section as the release notes with the installers.
 - The guide has a page on cameras, and the platform notes say what each platform does with
   one and why a Mac and a phone do not present one (LP-210).
 
+### Changed
+
+- A screen or camera request to a device that does not share one, shows no casts or offers
+  no screen is refused by the device's name, with what it needs, instead of as a trust
+  failure by its key (LP-199).
+- The documentation site at ligatureprotocol.org counts page views with Plausible (LP-204).
+  The software itself still contacts nothing beyond `lpctl`'s daily release check.
+
 ### Fixed
 
 - A device whose screen, camera, input, notifications or files offer changes tells its
   peers in one step. It used to withdraw the old offer before it sent the new one, and a
   watch started between the two was refused with "offers no screen".
+- A device takes up to four casts from each other device at a time, and up to four cameras,
+  shown or presented. It refuses the next as busy, and the casting device says to stop one
+  and try again.
+- Stopping a share, a camera or its microphone on the sharing device ends it at once, even
+  when the device watching it has stopped reading. `lpctl screen stop` and `lpctl camera
+  stop` answer once the capture has ended, and otherwise name what still runs.
+- `lpctl screen status` and `lpctl camera status` list every share a device receives, also
+  when two of them name the same source.
+
+### Security
+
+- On Linux the daemon uses zbus 6.9.0, which no longer stops reading the session bus when a
+  message carries a header field it does not know (RUSTSEC-2026-0724). Before, any program
+  on the session bus could stop the Linux machine's notifications from reaching the other
+  devices, or end a screen share or the shared input, until the daemon was restarted.
+  Restart the daemon after upgrading, which `lpctl upgrade` and `install.sh` do (#17).
+- The trust store's bundled SQLite is 3.55.0, through rusqlite 0.44, up from 3.53.2; 3.54.0
+  fixed CVE-2026-119375 (RUSTSEC-2026-0459). rustix is 1.1.7, up from 1.1.5; 1.1.6 fixed
+  RUSTSEC-2026-0486 (LP-215, #1, #17).
 
 ## [0.2.0-alpha] - 2026-11-08
 

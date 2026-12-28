@@ -16,6 +16,7 @@ use ligatured::daemon::Daemon;
 use ligatured::screen::{
     AudioPacket, CastSource, EncodedFrame, FakeCapture, ScreenSync, ShareControl, Viewed,
 };
+use lp_core::capability::Manifest;
 use lp_core::facts::Role;
 use lp_core::paths::Locations;
 use lp_core::screen::{
@@ -356,16 +357,26 @@ async fn displays_are_listed_and_a_share_fits_chunks_and_answers_keyframes() {
     assert_eq!(stopped_with(&mut again).await, StopReason::Viewer);
 }
 
-/// Whether the viewer has the sharer's descriptor listing `format` as encoded.
-fn offered(p: &Pair, format: Format) -> bool {
-    p.viewer
+/// What the sharer encodes, as the viewer has been told; none while it has no
+/// screen descriptor of the sharer's.
+fn encodes_seen(p: &Pair) -> Option<Vec<Format>> {
+    manifest_seen(p)
+        .capabilities
+        .iter()
+        .find_map(ScreenParams::from_descriptor)
+        .map(|params| params.encodes)
+}
+
+/// The sharer's manifest as the viewer has it now.
+fn manifest_seen(p: &Pair) -> Manifest {
+    let seen = p
+        .viewer
         .registry()
         .peers()
         .into_iter()
-        .filter(|caps| caps.peer == *p.sharer.binding().public())
-        .flat_map(|caps| caps.capabilities)
-        .filter_map(|d| ScreenParams::from_descriptor(&d))
-        .any(|params| params.encodes.contains(&format))
+        .find(|caps| caps.peer == *p.sharer.binding().public())
+        .expect("the viewer has the sharer's manifest");
+    Manifest::new(seen.capabilities)
 }
 
 /// The viewer offers what it decodes in its order, and the sharer picks the
@@ -389,7 +400,7 @@ async fn the_sharer_picks_the_first_format_of_the_viewer_s_offer_it_encodes() {
     p.capture.set_encodes(vec![Format::H264, Format::H264_444]);
     p.sharer_sync.advertise().await;
     until("the viewer sees 4:4:4 offered", || {
-        offered(&p, Format::H264_444)
+        encodes_seen(&p).is_some_and(|encodes| encodes.contains(&Format::H264_444))
     })
     .await;
     let mut watching = p
@@ -402,9 +413,15 @@ async fn the_sharer_picks_the_first_format_of_the_viewer_s_offer_it_encodes() {
     assert_eq!(stopped_with(&mut watching).await, StopReason::Viewer);
     until("both shares stopped", || p.capture.stops() == 2).await;
 
-    // Narrowed to 4:4:4, but the sharer's encoder changed since its
-    // descriptor: the sharer refuses rather than send what was not offered.
+    // The encoder drops 4:4:4. Once the descriptor says so, the viewer does
+    // not ask at all.
+    let stale = manifest_seen(&p);
     p.capture.set_encodes(vec![Format::H264]);
+    p.sharer_sync.advertise().await;
+    until("the viewer sees 4:2:0 offered alone", || {
+        encodes_seen(&p) == Some(vec![Format::H264])
+    })
+    .await;
     let narrowed = Start {
         formats: vec![Format::H264_444],
         ..start(Some("DP-1"))
@@ -414,20 +431,20 @@ async fn the_sharer_picks_the_first_format_of_the_viewer_s_offer_it_encodes() {
         .watch(&sharer_key, narrowed.clone())
         .await
         .unwrap_err();
-    assert!(err.to_string().contains("no-encoder"), "{err}");
+    assert!(err.to_string().contains("no picture format"), "{err}");
 
-    // Once the descriptor says so, the viewer does not ask at all.
-    p.sharer_sync.advertise().await;
-    until("the viewer sees 4:4:4 withdrawn", || {
-        !offered(&p, Format::H264_444)
-    })
-    .await;
+    // A viewer that has not heard yet still asks, and the sharer refuses
+    // rather than send what was not offered. The old descriptor is put back by
+    // hand: the sharer re-reads its encoder every second, so one left stale by
+    // not advertising could be corrected before the viewer reads it. Having
+    // advertised the change, the sharer does not send it again.
+    p.viewer.registry().update(sharer_key, stale);
     let err = p
         .viewer_sync
         .watch(&sharer_key, narrowed)
         .await
         .unwrap_err();
-    assert!(err.to_string().contains("no picture format"), "{err}");
+    assert!(err.to_string().contains("no-encoder"), "{err}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

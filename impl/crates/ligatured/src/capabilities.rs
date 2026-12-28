@@ -60,7 +60,9 @@ impl Registry {
     }
 
     /// Adds one capability, replacing any of the same type, unless an equal
-    /// one is already offered: a device offers one descriptor per family.
+    /// one is already offered: a device offers one descriptor per family. The
+    /// replacement goes out in one manifest, so a changed offer needs no
+    /// [`Self::withdraw`] first, which would show peers a moment without it.
     pub async fn offer(&self, descriptor: Descriptor) {
         let _publishing = self.publishing.lock().await;
         let mut local = self.local();

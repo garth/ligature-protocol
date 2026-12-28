@@ -1,0 +1,52 @@
+name: Bug report
+description: Something in the daemon, lpctl, lpview or the Android app does not work as the guide says.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        Thanks for the report. Please leave out anything private: device names you would
+        rather not publish, keys, addresses and personal data. A suspected vulnerability goes
+        to a private security advisory instead (see SECURITY.md).
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: "`lpctl --version`, or the version shown in the Android app."
+      placeholder: 0.2.0-alpha
+    validations:
+      required: true
+  - type: dropdown
+    id: platforms
+    attributes:
+      label: Platforms involved
+      multiple: true
+      options:
+        - Linux
+        - macOS
+        - Android
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Pair the Linux machine and the phone
+        2. Copy an image on the phone
+        3. ...
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: >-
+        `journalctl --user -u ligatured` on Linux, the daemon's log on the Mac, or `adb logcat`
+        for the app. Check them for anything private first.
+      render: text

@@ -16,7 +16,9 @@ release workflow publishes the section as the release notes with the installers.
   device, the daemon opens `lpview --receive` for a cast offered to a desktop, and `lpctl
   screen status` lists casts and the offers waiting (milestone 9, LP-198, LP-199).
 - Windows beside displays: `displays` lists the windows a sharer can share by id, `start` may
-  name a `window`, and a window share is watched, never driven (LP-198, LP-199).
+  name a `window`, and a window share is watched, never driven. `lpctl screen displays`
+  without a device lists this device's own displays and windows, whose ids `lpctl screen
+  cast` takes (LP-198, LP-199).
 - Sound with the picture: `audioEncodes` and `audioDecodes` params, `audio` formats in
   `start`, `offer` and `started` (Opus, 48 kHz, mono or stereo), and `audio` packets of 20 ms
   on the share's stream between the frame chunks, on the frames' clock and never dropped for

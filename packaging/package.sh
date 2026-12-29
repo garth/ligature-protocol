@@ -41,7 +41,10 @@ esac
 cat > "$dir/README.md" <<EOF
 # Ligature Protocol $version ($os, $arch)
 
-\`./install.sh\` puts \`lpctl\` and \`lpview\` in \`~/.local/bin\`, and the daemon \`ligatured\` there too
+Before you unpack a release, check it against the project's release key:
+https://ligatureprotocol.org/guide/install.html#verifying-a-download
+
+\`./install.sh --verified\` puts \`lpctl\` and \`lpview\` in \`~/.local/bin\`, and the daemon \`ligatured\` there too
 on Linux or in \`~/Applications/Ligature.app\` on macOS, and runs it as a user service that
 starts at login. \`./uninstall.sh\` removes both and leaves your identity
 in place. Then \`lpctl init --name "Your Name"\` on your first device, or \`lpctl pair\` with

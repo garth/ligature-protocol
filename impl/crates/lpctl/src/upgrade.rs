@@ -6,13 +6,15 @@
 //! then is the tarball unpacked and its `install.sh` run, which replaces the
 //! binaries and restarts the service. A version no newer than the running one
 //! is never installed, so a replayed older release is refused. A newer release
-//! that does not verify is passed over for the next one that does (#11), and
-//! every request, a redirect's included, goes over HTTPS to GitHub's hosts.
+//! that does not verify, or whose files are not there, is passed over for the
+//! next one (#11), and every request, a redirect's included, goes over HTTPS to
+//! GitHub's hosts.
 //!
 //! The daily check is the CLI's alone. An ordinary command reads a small file
 //! in the data directory ([`CHECK_FILE`]); when it is a day old the command
 //! stamps it and spawns a detached `lpctl refresh-update-cache`, which asks
-//! the releases listing for the newest version and writes it there; and when
+//! the releases listing for newer versions and writes the newest whose checksum
+//! file verifies there; and when
 //! the file names a version newer than this binary, the command says so in
 //! one line on stderr once it is done. Nothing happens when stderr is not a
 //! terminal or under [`NO_CHECK_ENV`], and the daemon never checks.
@@ -28,6 +30,8 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use time::OffsetDateTime;
+use ureq::http::Uri;
+use ureq::http::uri::Authority;
 
 /// The project's release key (ADR 0042), the one the install guide publishes.
 pub const RELEASE_PUBLIC_KEY: &str = "RWRG8kOII0tLS+Ll66WZ15knTjMWMnxqIxyRfwJRiMB64wBRsGxJy2BJ";
@@ -77,21 +81,79 @@ pub struct Source {
 }
 
 impl Source {
-    /// Whether `url` is on one of the origins.
-    fn allows(&self, url: &ureq::http::Uri) -> bool {
+    /// Whether `url` is on one of the origins, by the host and port the client
+    /// connects to.
+    fn allows(&self, url: &Uri) -> bool {
         let (Some(scheme), Some(authority)) = (url.scheme_str(), url.authority()) else {
+            return false;
+        };
+        let Some((host, port)) = host_and_port(scheme, authority) else {
             return false;
         };
         self.origins.iter().any(|origin| {
             let Some((allowed_scheme, allowed)) = origin.split_once("://") else {
                 return false;
             };
+            let (any_under, allowed) = match allowed.strip_prefix("*.") {
+                Some(rest) => (true, rest),
+                None => (false, allowed),
+            };
+            let Some((allowed_host, allowed_port)) = allowed
+                .parse()
+                .ok()
+                .and_then(|a| host_and_port(allowed_scheme, &a))
+            else {
+                return false;
+            };
             scheme == allowed_scheme
-                && match allowed.strip_prefix('*') {
-                    Some(suffix) => authority.as_str().ends_with(suffix),
-                    None => authority.as_str() == allowed,
+                && port == allowed_port
+                && if any_under {
+                    host.ends_with(&format!(".{allowed_host}"))
+                } else {
+                    host == allowed_host
                 }
         })
+    }
+}
+
+/// The host, in lower case, and the port that ureq connects to for `authority`:
+/// the scheme's own port when it names none. Nothing when it is more than a
+/// plain host and port, such as one with user information.
+fn host_and_port(scheme: &str, authority: &Authority) -> Option<(String, u16)> {
+    let host = authority.host();
+    let (written, port) = match authority.port() {
+        Some(port) => (format!("{host}:{port}"), port.as_u16()),
+        None if scheme == "https" => (host.to_owned(), 443),
+        None if scheme == "http" => (host.to_owned(), 80),
+        None => return None,
+    };
+    let plain = host.split('.').all(|label| {
+        !label.is_empty()
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    });
+    (plain && authority.as_str() == written).then(|| (host.to_ascii_lowercase(), port))
+}
+
+/// Where a redirect from `from` to `location` leads, which may be relative
+/// (RFC 3986, section 5.2; `..` is left for the server to resolve).
+fn redirect_target(from: &Uri, location: &str) -> String {
+    let scheme = from.scheme_str().unwrap_or_default();
+    let authority = from.authority().map_or("", Authority::as_str);
+    let path = from.path();
+    let before = |end: &[char]| location.split(end).next().unwrap_or_default();
+    if before(&['/', '?', '#']).contains(':') {
+        location.to_owned()
+    } else if location.starts_with("//") {
+        format!("{scheme}:{location}")
+    } else if location.starts_with('/') {
+        format!("{scheme}://{authority}{location}")
+    } else if location.starts_with('?') {
+        format!("{scheme}://{authority}{path}{location}")
+    } else {
+        let directory = &path[..=path.rfind('/').unwrap_or_default()];
+        format!("{scheme}://{authority}{directory}{location}")
     }
 }
 
@@ -236,7 +298,8 @@ pub fn checksum_of(sums: &str, name: &str) -> Result<[u8; 32], Error> {
 pub enum Outcome {
     /// No release is newer than the running version.
     UpToDate,
-    /// A newer release exists and was only reported (`--check`).
+    /// A newer release exists, its checksum file verified, and it was only
+    /// reported (`--check`).
     Available(Version),
     /// A newer release was verified and its `install.sh` ran.
     Installed(Version),
@@ -267,11 +330,11 @@ impl Upgrader {
         }
     }
 
-    /// Finds the newest release and, unless `check_only`, verifies it,
-    /// unpacks it and runs its `install.sh`, with progress and the
-    /// installer's output on `out`. A release that does not verify, or lacks a
-    /// file, is passed over for the next newest that is still newer than
-    /// `current`.
+    /// Finds the newest release whose checksum file verifies and, unless
+    /// `check_only`, downloads its tarball, checks it, unpacks it and runs its
+    /// `install.sh`, with progress and the installer's output on `out`. A
+    /// release that does not verify, or lacks a file, is passed over for the
+    /// next newest that is still newer than `current`.
     ///
     /// # Errors
     ///
@@ -280,43 +343,49 @@ impl Upgrader {
     /// [`checksum_of`] for the newest release when none verifies, and
     /// [`Error::Io`] when the tarball does not unpack or `install.sh` fails.
     pub fn run(&self, check_only: bool, out: &mut dyn Write) -> Result<Outcome, Error> {
+        self.search(check_only, out)?
+    }
+
+    /// [`run`](Self::run), with the case that every newer release was passed
+    /// over apart: the inner error is the newest one's.
+    fn search(
+        &self,
+        check_only: bool,
+        out: &mut dyn Write,
+    ) -> Result<Result<Outcome, Error>, Error> {
         let client = Client::new(&self.source);
         let mut newer = eligible(&client.listing()?, &self.current)?;
         newer.retain(|release| release.version > self.current);
-        if newer.is_empty() {
-            return Ok(Outcome::UpToDate);
-        }
-        if check_only {
-            return Ok(Outcome::Available(newer.remove(0).version));
-        }
         let mut refused = None;
         for release in newer {
             let name = asset_name(&release.version, self.os, self.arch)
                 .ok_or(Error::Unimplemented("a release package for this platform"))?;
-            match self.fetch(&client, &release, &name, out) {
-                Ok(tarball) => {
+            match self.fetch(&client, &release, &name, check_only, out) {
+                Ok(None) => return Ok(Ok(Outcome::Available(release.version))),
+                Ok(Some(tarball)) => {
                     install(&name, &tarball, out)?;
-                    return Ok(Outcome::Installed(release.version));
+                    return Ok(Ok(Outcome::Installed(release.version)));
                 }
-                Err(e @ (Error::InvalidSignature(_) | Error::Decode(_))) => {
-                    write_line(out, &format!("not installing {}: {e}", release.version))?;
+                Err(Fault::Release(e)) => {
+                    write_line(out, &format!("passing over {}: {e}", release.version))?;
                     refused.get_or_insert(e);
                 }
-                Err(e) => return Err(e),
+                Err(Fault::Other(e)) => return Err(e),
             }
         }
-        Err(refused.expect("a release that was not installed was refused"))
+        Ok(refused.map_or(Ok(Outcome::UpToDate), Err))
     }
 
-    /// Downloads `release`'s tarball `name`, once its checksum file verifies,
-    /// and checks it against that file.
+    /// Verifies `release`'s checksum file and, unless `check_only`, downloads
+    /// its tarball `name` and checks it against that file.
     fn fetch(
         &self,
         client: &Client<'_>,
         release: &Release,
         name: &str,
+        check_only: bool,
         out: &mut dyn Write,
-    ) -> Result<Vec<u8>, Error> {
+    ) -> Result<Option<Vec<u8>>, Fault> {
         let url = |file: &str| {
             release
                 .assets
@@ -325,6 +394,7 @@ impl Upgrader {
                 .map(|a| a.url.as_str())
                 .ok_or_else(|| Error::Decode(format!("release {} has no {file}", release.version)))
         };
+        let tarball = url(name)?;
         write_line(
             out,
             &format!("found {}; fetching its checksums", release.version),
@@ -342,15 +412,45 @@ impl Upgrader {
         let sums =
             String::from_utf8(sums).map_err(|e| Error::Decode(format!("SHA256SUMS: {e}")))?;
         let expected = checksum_of(&sums, name)?;
+        if check_only {
+            return Ok(None);
+        }
         write_line(out, &format!("downloading {name}"))?;
-        let tarball = client.get(url(name)?, TARBALL_LIMIT, DOWNLOAD_TIMEOUT, "*/*")?;
+        let tarball = client.get(tarball, TARBALL_LIMIT, DOWNLOAD_TIMEOUT, "*/*")?;
         let actual: [u8; 32] = Sha256::digest(&tarball).into();
         if actual != expected {
-            return Err(Error::InvalidSignature(format!(
+            return Err(Fault::Release(Error::InvalidSignature(format!(
                 "{name} does not match its checksum"
-            )));
+            ))));
         }
-        Ok(tarball)
+        Ok(Some(tarball))
+    }
+}
+
+/// Why a release could not be used.
+#[derive(Debug)]
+enum Fault {
+    /// The release's own: a file is missing or does not verify, so the next
+    /// newest one may still do.
+    Release(Error),
+    /// Not the release's: the network, the server or this machine.
+    Other(Error),
+}
+
+impl From<Error> for Fault {
+    fn from(e: Error) -> Self {
+        match e {
+            Error::InvalidSignature(_) | Error::Decode(_) => Self::Release(e),
+            _ => Self::Other(e),
+        }
+    }
+}
+
+impl From<Fault> for Error {
+    fn from(fault: Fault) -> Self {
+        match fault {
+            Fault::Release(e) | Fault::Other(e) => e,
+        }
     }
 }
 
@@ -363,6 +463,7 @@ fn install(name: &str, tarball: &[u8], out: &mut dyn Write) -> Result<(), Error>
     write_line(out, "running its install.sh")?;
     let output = Command::new("sh")
         .arg("install.sh")
+        .arg("--verified")
         .current_dir(&unpacked)
         .stdin(Stdio::null())
         .output()
@@ -438,38 +539,49 @@ impl<'a> Client<'a> {
     }
 
     /// One GET, bounded in size and time, that follows redirects within the
-    /// source's origins. A status outside 2xx is an error.
+    /// source's origins. A status outside 2xx is an error: the file's own when
+    /// it says the file is not to be had, and the server's when it says to try
+    /// later.
     fn get(
         &self,
         url: &str,
         limit: u64,
         timeout: Duration,
         accept: &str,
-    ) -> Result<Vec<u8>, Error> {
+    ) -> Result<Vec<u8>, Fault> {
         let started = Instant::now();
         let mut url = url.to_owned();
         for _ in 0..=MAX_REDIRECTS {
             let failed = |e: &dyn std::fmt::Display| Error::Transport(format!("{url}: {e}"));
-            let uri: ureq::http::Uri = url.parse().map_err(|e| failed(&e))?;
+            let requested = |e: ureq::Error| match e {
+                ureq::Error::StatusCode(408 | 429) => Fault::Other(failed(&e)),
+                ureq::Error::StatusCode(400..=499) | ureq::Error::BodyExceedsLimit(_) => {
+                    Fault::Release(failed(&e))
+                }
+                _ => Fault::Other(failed(&e)),
+            };
+            let uri: Uri = url.parse().map_err(|e| Fault::Release(failed(&e)))?;
             if !self.source.allows(&uri) {
-                return Err(failed(&"not an address releases are fetched from"));
+                return Err(Fault::Release(failed(
+                    &"not an address releases are fetched from",
+                )));
             }
             let mut response = self
                 .agent
-                .get(uri)
+                .get(uri.clone())
                 .config()
                 .timeout_global(Some(timeout.saturating_sub(started.elapsed())))
                 .build()
                 .header("Accept", accept)
                 .call()
-                .map_err(|e| failed(&e))?;
+                .map_err(requested)?;
             if response.status().is_redirection() {
                 let location = response
                     .headers()
                     .get("Location")
                     .and_then(|l| l.to_str().ok())
-                    .ok_or_else(|| failed(&"a redirect to nowhere"))?;
-                url = location.to_owned();
+                    .ok_or_else(|| Fault::Release(failed(&"a redirect to nowhere")))?;
+                url = redirect_target(&uri, location);
                 continue;
             }
             return response
@@ -477,9 +589,11 @@ impl<'a> Client<'a> {
                 .with_config()
                 .limit(limit)
                 .read_to_vec()
-                .map_err(|e| failed(&e));
+                .map_err(requested);
         }
-        Err(Error::Transport(format!("{url}: too many redirects")))
+        Err(Fault::Release(Error::Transport(format!(
+            "{url}: too many redirects"
+        ))))
     }
 }
 
@@ -489,7 +603,8 @@ pub struct Check {
     /// When the listing was last asked, or last due to be asked.
     #[serde(with = "time::serde::rfc3339")]
     pub checked: OffsetDateTime,
-    /// The newest eligible version the listing had, if it had one.
+    /// The newest version that was newer than the one that asked and whose
+    /// checksum file verified, if there was one.
     pub latest: Option<String>,
 }
 
@@ -601,18 +716,20 @@ fn spawn_refresh(data_dir: &Path) {
     drop(command.spawn());
 }
 
-/// `lpctl refresh-update-cache`: asks the listing for the newest eligible
-/// version and writes the check file.
+/// `lpctl refresh-update-cache`: finds the newest release `upgrader` could
+/// move to, as `lpctl upgrade --check` does, and writes the check file. A
+/// release that does not verify is not written, so it is never announced.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Transport`] when the listing cannot be fetched,
-/// [`Error::Decode`] when it does not parse and [`Error::Io`] when the file
-/// cannot be written.
-pub fn refresh(source: &Source, locations: &Locations, current: &Version) -> Result<(), Error> {
-    let latest = eligible(&Client::new(source).listing()?, current)?
-        .first()
-        .map(|r| r.version.to_string());
+/// Returns [`Error::Transport`] when a request fails, [`Error::Decode`] when
+/// the listing does not parse and [`Error::Io`] when the file cannot be
+/// written.
+pub fn refresh(upgrader: &Upgrader, locations: &Locations) -> Result<(), Error> {
+    let latest = match upgrader.search(true, &mut std::io::sink())? {
+        Ok(Outcome::Available(version)) => Some(version.to_string()),
+        Ok(_) | Err(_) => None,
+    };
     write_check(
         &locations.data_dir.join(CHECK_FILE),
         &Check {
@@ -844,7 +961,8 @@ mod tests {
     #[test]
     fn requests_go_to_githubs_hosts_over_https_alone() {
         let source = Source::default();
-        let allows = |url: &str| source.allows(&url.parse().unwrap());
+        // An address that does not parse is refused before it gets here.
+        let allows = |url: &str| url.parse().is_ok_and(|url| source.allows(&url));
         assert!(allows(RELEASES_URL));
         assert!(allows(
             "https://github.com/garth/ligature-protocol/releases/download/v1/SHA256SUMS"
@@ -853,9 +971,35 @@ mod tests {
         assert!(!allows("http://github.com/x"));
         assert!(!allows("https://github.com.example.org/x"));
         assert!(!allows("https://github.com@example.org/x"));
+        assert!(!allows("https://example.org@github.com/x"));
+        assert!(!allows("https://user:pass@github.com/x"));
+        assert!(!allows("https://example.org:x.githubusercontent.com/x"));
+        assert!(!allows("https://example.org:443@x.githubusercontent.com/x"));
+        assert!(!allows("https://.githubusercontent.com/x"));
+        assert!(!allows("https://github.com./x"));
+        assert!(!allows("https://github.com:8443/x"));
+        assert!(!allows("https://github.com:/x"));
+        assert!(!allows("https://x.githubusercontent.com:80/x"));
+        assert!(allows("https://GitHub.com:443/x"));
         assert!(!allows("https://example.org/github.com"));
         assert!(!allows("https://examplegithubusercontent.com/x"));
         assert!(!allows("/releases"));
+    }
+
+    #[test]
+    fn a_relative_redirect_is_resolved_against_the_address_before_it() {
+        let from: Uri = "https://github.com/a/b?c=d".parse().unwrap();
+        for (location, target) in [
+            ("https://example.org/x", "https://example.org/x"),
+            ("//example.org/x", "https://example.org/x"),
+            ("/x?y=https://z", "https://github.com/x?y=https://z"),
+            ("x/y:z", "https://github.com/a/x/y:z"),
+            ("?e=f", "https://github.com/a/b?e=f"),
+        ] {
+            assert_eq!(redirect_target(&from, location), target);
+        }
+        let bare: Uri = "https://github.com".parse().unwrap();
+        assert_eq!(redirect_target(&bare, "x"), "https://github.com/x");
     }
 
     #[test]
@@ -870,6 +1014,10 @@ mod tests {
                 ("/near".to_owned(), to(&format!("{base}/file"))),
                 ("/far".to_owned(), to("http://example.org/file")),
                 ("/loop".to_owned(), to(&format!("{base}/loop"))),
+                ("/a/relative".to_owned(), to("../file")),
+                ("/a/root".to_owned(), to("/file")),
+                ("/a/../file".to_owned(), Reply::Body(b"up".to_vec())),
+                ("/elsewhere".to_owned(), to("//example.org/file")),
             ]),
         );
         let source = Source {
@@ -877,8 +1025,16 @@ mod tests {
             ..Source::default()
         };
         let client = Client::new(&source);
-        let get = |path: &str| client.get(&format!("{base}{path}"), 100, SMALL_TIMEOUT, "*/*");
+        let get = |path: &str| {
+            client
+                .get(&format!("{base}{path}"), 100, SMALL_TIMEOUT, "*/*")
+                .map_err(Error::from)
+        };
         assert_eq!(get("/near").unwrap(), b"here");
+        assert_eq!(get("/a/root").unwrap(), b"here");
+        assert_eq!(get("/a/relative").unwrap(), b"up");
+        let refused = get("/elsewhere").unwrap_err().to_string();
+        assert!(refused.contains("http://example.org/file"), "{refused}");
         let refused = get("/far").unwrap_err().to_string();
         assert!(refused.contains("http://example.org/file"), "{refused}");
         let looped = get("/loop").unwrap_err().to_string();
@@ -887,9 +1043,11 @@ mod tests {
     }
 
     #[test]
-    fn install_sh_checks_against_the_same_key() {
-        let install = include_str!("../../../../packaging/install.sh");
-        assert!(install.contains(&format!("release_key={RELEASE_PUBLIC_KEY}\n")));
+    fn the_install_guide_gives_the_same_key() {
+        let guide = include_str!("../../../../docs/guide/install.md");
+        assert!(guide.contains(&format!("\n{RELEASE_PUBLIC_KEY}\n")));
+        let elsewhere = guide.matches("RW").count();
+        assert_eq!(guide.matches(RELEASE_PUBLIC_KEY).count(), elsewhere);
     }
 
     #[test]
@@ -973,12 +1131,14 @@ mod tests {
 
     /// One release to fake: a tarball whose `install.sh` writes the marker,
     /// and its checksums signed by `key` with `comment`, or not signed.
-    /// `tamper` changes the tarball after it was summed.
+    /// `tamper` changes the tarball after it was summed. `answers` gives a file
+    /// that is listed another reply than its content.
     struct Fake<'a> {
         version: &'a str,
         key: &'a TestKey,
         comment: Option<&'a str>,
         tamper: bool,
+        answers: Option<(&'a str, Reply)>,
     }
 
     fn fake_release(
@@ -995,6 +1155,7 @@ mod tests {
                 key,
                 comment: Some(comment),
                 tamper,
+                answers: None,
             }],
         )
     }
@@ -1013,7 +1174,8 @@ mod tests {
             std::fs::write(
                 unpacked.join("install.sh"),
                 format!(
-                    "#!/bin/sh\necho installing from \"$PWD\"\necho \"$PWD\" > '{}'\n",
+                    "#!/bin/sh\n[ \"$*\" = --verified ] || exit 1\n\
+                     echo installing from \"$PWD\"\necho \"$PWD\" > '{}'\n",
                     marker.display()
                 ),
             )
@@ -1042,7 +1204,11 @@ mod tests {
                     let path = format!("/dl/{version}/{file}");
                     let asset =
                         format!(r#"{{"name":"{file}","browser_download_url":"{base}{path}"}}"#);
-                    routes.insert(path, Reply::Body(bytes));
+                    let reply = match &release.answers {
+                        Some((suffix, reply)) if file.ends_with(suffix) => reply.clone(),
+                        _ => Reply::Body(bytes),
+                    };
+                    routes.insert(path, reply);
                     asset
                 })
                 .collect();
@@ -1062,6 +1228,7 @@ mod tests {
     enum Reply {
         Body(Vec<u8>),
         Redirect(String),
+        Status(u16),
     }
 
     /// A loopback HTTP server for the files of a fake release, keyed by path.
@@ -1086,12 +1253,12 @@ mod tests {
                     }
                     let reply = routes.lock().unwrap().get(&path).cloned();
                     let mut stream = reader.into_inner();
-                    let response = match reply {
-                        Some(Reply::Redirect(location)) => format!(
+                    let response = match reply.unwrap_or(Reply::Status(404)) {
+                        Reply::Redirect(location) => format!(
                             "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                         )
                         .into_bytes(),
-                        Some(Reply::Body(body)) => {
+                        Reply::Body(body) => {
                             let mut r = format!(
                                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                                 body.len()
@@ -1100,7 +1267,10 @@ mod tests {
                             r.extend_from_slice(&body);
                             r
                         }
-                        None => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+                        Reply::Status(status) => format!(
+                            "HTTP/1.1 {status} Test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        )
+                        .into_bytes(),
                     };
                     drop(stream.write_all(&response));
                     drop(stream.flush());
@@ -1152,17 +1322,30 @@ mod tests {
     }
 
     #[test]
-    fn check_only_reports_and_downloads_nothing() {
+    fn check_only_reports_a_release_that_verifies_and_does_not_download_it() {
         let dir = tempfile::tempdir().unwrap();
         let key = TestKey::new(1);
-        // Signed for the wrong version: a download would fail, a check does not.
-        let release = fake_release(dir.path(), "0.9.0-alpha", &key, "wrong", false);
+        // The tarball does not match, which only a download would find.
+        let release = fake_release(
+            dir.path(),
+            "0.9.0-alpha",
+            &key,
+            "ligature-protocol v0.9.0-alpha",
+            true,
+        );
         let mut out = Vec::new();
         let outcome = upgrader(&release, &key, "0.1.1-alpha")
             .run(true, &mut out)
             .unwrap();
         assert_eq!(outcome, Outcome::Available(v("0.9.0-alpha")));
+        assert!(!String::from_utf8(out).unwrap().contains("downloading"));
         assert!(!release.marker.exists());
+
+        let unsigned = fake_release(dir.path(), "0.9.0-alpha", &key, "wrong", false);
+        let err = upgrader(&unsigned, &key, "0.1.1-alpha")
+            .run(true, &mut Vec::new())
+            .unwrap_err();
+        assert!(matches!(err, Error::InvalidSignature(_)), "{err}");
     }
 
     #[test]
@@ -1258,6 +1441,7 @@ mod tests {
             key,
             comment,
             tamper,
+            answers: None,
         };
         let releases = [
             fake("0.6.0", &key, Some("ligature-protocol v0.6.0"), false),
@@ -1275,7 +1459,7 @@ mod tests {
         let out = String::from_utf8(out).unwrap();
         for passed_over in ["1.0.0", "0.9.0", "0.8.0"] {
             assert!(
-                out.contains(&format!("not installing {passed_over}: ")),
+                out.contains(&format!("passing over {passed_over}: ")),
                 "{out}"
             );
         }
@@ -1293,31 +1477,76 @@ mod tests {
     }
 
     #[test]
-    fn refresh_writes_what_the_listing_says() {
+    fn a_release_whose_file_is_not_there_is_passed_over_and_a_failing_server_is_not() {
         let dir = tempfile::tempdir().unwrap();
         let key = TestKey::new(1);
-        let release = fake_release(
-            dir.path(),
-            "0.9.0-alpha",
-            &key,
-            "ligature-protocol v0.9.0-alpha",
-            false,
-        );
+        let elsewhere = Reply::Redirect("http://example.org/x".to_owned());
+        for file in [".tar.gz", "SHA256SUMS", "SHA256SUMS.minisig"] {
+            for reply in [
+                Reply::Status(404),
+                Reply::Status(410),
+                elsewhere.clone(),
+                Reply::Status(429),
+                Reply::Status(503),
+            ] {
+                let stops = matches!(reply, Reply::Status(429 | 503));
+                let releases = [
+                    Fake {
+                        version: "0.9.0",
+                        key: &key,
+                        comment: Some("ligature-protocol v0.9.0"),
+                        tamper: false,
+                        answers: Some((file, reply)),
+                    },
+                    Fake {
+                        version: "0.8.0",
+                        key: &key,
+                        comment: Some("ligature-protocol v0.8.0"),
+                        tamper: false,
+                        answers: None,
+                    },
+                ];
+                let release = fake_releases(dir.path(), &releases);
+                let result = upgrader(&release, &key, "0.7.0").run(false, &mut Vec::new());
+                if stops {
+                    assert!(matches!(result, Err(Error::Transport(_))), "{result:?}");
+                    assert!(!release.marker.exists());
+                } else {
+                    assert_eq!(result.unwrap(), Outcome::Installed(v("0.8.0")));
+                    std::fs::remove_file(&release.marker).unwrap();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn refresh_writes_the_newest_release_that_verifies() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = TestKey::new(1);
+        let releases =
+            [("0.9.0-alpha", false), ("1.0.0-alpha", true)].map(|(version, unsigned)| Fake {
+                version,
+                key: &key,
+                comment: (!unsigned).then_some("ligature-protocol v0.9.0-alpha"),
+                tamper: false,
+                answers: None,
+            });
+        let release = fake_releases(dir.path(), &releases);
         let data = dir.path().join("data");
         let locations = Locations {
             data_dir: data.clone(),
             runtime_dir: data.clone(),
         };
-        let source = Source {
-            releases_url: format!("{}/releases", release.base),
-            public_key: key.public(),
-            origins: vec![release.base.clone()],
+        let latest = |current: &str| {
+            refresh(&upgrader(&release, &key, current), &locations).unwrap();
+            read_check(&data.join(CHECK_FILE)).unwrap()
         };
-        refresh(&source, &locations, &v("0.1.1-alpha")).unwrap();
-        let check = read_check(&data.join(CHECK_FILE)).unwrap();
+        let check = latest("0.1.1-alpha");
         assert_eq!(check.latest.as_deref(), Some("0.9.0-alpha"));
         let decision = decide(Some(&check), OffsetDateTime::now_utc(), &v("0.1.1-alpha"));
         assert_eq!(decision.newer, Some(v("0.9.0-alpha")));
         assert!(!decision.refresh);
+        // The one release that is newer does not verify, so none is written.
+        assert_eq!(latest("0.9.0-alpha").latest, None);
     }
 }

@@ -2,9 +2,9 @@
 # Installs ligatured, lpctl and lpview for the current user and runs the daemon as a
 # service: a systemd user unit on Linux, a launchd agent on macOS (LP-85).
 #
-#   ./install.sh [SOURCE_DIR] [--no-start]
+#   ./install.sh [SOURCE_DIR] [--no-start] [--verified]
 #
-# SOURCE_DIR holds the two binaries; it defaults to this script's directory,
+# SOURCE_DIR holds the binaries; it defaults to this script's directory,
 # which is the case in a release tarball. From a checkout, point it at
 # impl/target/release after `cargo build --release -p ligatured -p lpctl -p lpview`.
 # lpview, the screen viewer, is installed when it is there.
@@ -23,61 +23,25 @@
 #   Linux: mv data ~/.local/share/ligature
 #   macOS: mv data "$HOME/Library/Application Support/ligature"
 #
-# A tarball unpacked beside the SHA256SUMS of its release is checked against it
-# before anything is installed, and so is that file's signature when
-# SHA256SUMS.minisig is there and minisign or rsign is on PATH (#11). This
-# script came out of the same tarball and cannot vouch for it: the commands
-# under "Verifying a download" in the install guide, run before unpacking, do.
+# --verified says that the release this script came in was checked before it was
+# unpacked, as the install guide shows. A release's own directory is installed
+# only with it, since a script cannot vouch for the tarball it came out of.
+# `lpctl upgrade` checks the tarball itself; up to 0.2.0-alpha it runs this
+# script without the option, so having lpctl as the parent counts too (#11).
 set -eu
 
-here=$(cd "$(dirname "$0")" && pwd)
+here=$(cd "$(dirname "$0")" && pwd -P)
 source_dir=$here
 start=yes
+verified=
 for arg in "$@"; do
     case $arg in
         --no-start) start=no ;;
-        --help|-h) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-        *) source_dir=$(cd "$arg" && pwd) ;;
+        --verified) verified=yes ;;
+        --help|-h) sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) source_dir=$(cd "$arg" && pwd -P) ;;
     esac
 done
-
-# The project's release key (ADR 0042), as lpctl has it compiled in.
-release_key=RWRG8kOII0tLS+Ll66WZ15knTjMWMnxqIxyRfwJRiMB64wBRsGxJy2BJ
-
-# Checks the tarball this directory was unpacked from, when it and the
-# release's SHA256SUMS are still beside it.
-check_download() {
-    package=$(basename "$here").tar.gz
-    signed=
-    cd "$here/.."
-    [ -f SHA256SUMS ] && [ -f "$package" ] || return 0
-    if [ ! -f SHA256SUMS.minisig ]; then
-        echo "note: no SHA256SUMS.minisig beside SHA256SUMS, so its signature is not checked"
-    elif command -v minisign >/dev/null 2>&1; then
-        minisign -V -q -P "$release_key" -m SHA256SUMS || refuse "SHA256SUMS is not signed by the project"
-        signed=yes
-    elif command -v rsign >/dev/null 2>&1; then
-        rsign verify -q -P "$release_key" -x SHA256SUMS.minisig SHA256SUMS \
-            || refuse "SHA256SUMS is not signed by the project"
-        signed=yes
-    else
-        echo "note: neither minisign nor rsign is on your PATH, so the signature of SHA256SUMS is not checked"
-    fi
-    expected=$(awk -v f="$package" '$2 == f || $2 == "*" f { print $1 }' SHA256SUMS)
-    [ -n "$expected" ] || refuse "SHA256SUMS does not list $package; it may be another release's"
-    if command -v sha256sum >/dev/null 2>&1; then
-        actual=$(sha256sum "$package")
-    else
-        actual=$(shasum -a 256 "$package")
-    fi
-    [ "${actual%% *}" = "$expected" ] || refuse "$package does not match SHA256SUMS"
-    echo "checked $package against SHA256SUMS${signed:+, which the project signed}"
-}
-refuse() {
-    echo "install.sh: $1; nothing was installed" >&2
-    exit 1
-}
-(check_download)
 
 bin_dir=${LIGATURE_BIN_DIR:-$HOME/.local/bin}
 app_dir=${LIGATURE_APP_DIR:-$HOME/Applications}
@@ -88,6 +52,17 @@ esac
 for b in $required; do
     [ -x "$source_dir/$b" ] || { echo "install.sh: $source_dir/$b not found" >&2; exit 1; }
 done
+
+parent=$(ps -o comm= -p "$PPID" 2>/dev/null || cat "/proc/$PPID/comm" 2>/dev/null || true)
+if [ "$source_dir" = "$here" ] && [ -z "$verified" ] && [ "${parent##*/}" != lpctl ]; then
+    cat >&2 <<EOT
+install.sh: nothing was installed, since this release has not been checked.
+Check the tarball against the project's release key before you unpack it, as in
+  https://ligatureprotocol.org/guide/install.html#verifying-a-download
+then unpack it and run: ./install.sh --verified
+EOT
+    exit 1
+fi
 
 # The unit files: beside this script in a tarball, under the crate in a checkout.
 unit_dir=$here

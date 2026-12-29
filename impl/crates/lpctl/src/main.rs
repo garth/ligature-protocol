@@ -411,7 +411,8 @@ async fn main() {
     let result = match &options.command {
         Command::Upgrade { check } => upgrade_command(*check, current.clone()),
         Command::RefreshUpdateCache => {
-            upgrade::refresh(&upgrade::Source::default(), &locations, &current)
+            let source = upgrade::Source::default();
+            upgrade::refresh(&upgrade::Upgrader::new(source, current.clone()), &locations)
         }
         Command::Permissions {
             action: Some(PermissionsAction::Reset),

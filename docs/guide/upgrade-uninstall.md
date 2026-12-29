@@ -25,8 +25,8 @@ brings it forward on the next start; the change is one way, so a copy of the dat
 Once a day, when you run any `lpctl` command on a terminal, it asks the releases page for the
 newest version and, when there is one newer than yours whose checksum file verifies, ends with
 a line saying so. The check is `lpctl`'s alone: the daemon never contacts anything, the request
-carries nothing about you or your devices, and setting `LIGATURE_NO_UPDATE_CHECK=1` switches it off. The
-result is kept in `update-check.json` in the data directory.
+carries nothing about you or your devices, and setting `LIGATURE_NO_UPDATE_CHECK=1` switches it
+off. The result is kept in `update-check.json` in the data directory.
 
 **macOS permissions after an upgrade**: the app is signed ad hoc, so to macOS every new
 version is a new app. Accessibility, Input Monitoring, Screen Recording and, once you have

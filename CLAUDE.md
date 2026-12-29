@@ -253,14 +253,14 @@ The reference implementation is Rust and is also the production implementation
   never by hand, never overwritten.
 - `.github/workflows/ci.yml`: fmt, clippy, test on Linux and macOS; the Android library
   cross-build and Kotlin generation; the debug APK; cargo-deny; markdownlint; JSON Schema
-  compile (ajv). `release.yml` runs on a `v*` tag, or by hand on
-  `main` as a dry run that publishes nothing: it checks the tag against the workspace
+  compile (ajv). Every workflow pins its actions by commit. `release.yml` runs on a `v*` tag, or
+  by hand on `main` as a dry run that publishes nothing: it checks the tag against the workspace
   version, builds the Linux (x86_64, aarch64) and macOS (universal) tarballs with
-  `packaging/package.sh` and the APK in jobs that have no key, signs the APK and the
-  checksums in the job `sign`, whose environment `release` holds the keys and waits for its
-  reviewer (`scripts/sign-release.sh`, ADR 0042, ADR 0048), and for a tag publishes a GitHub
-  release with the version's `CHANGELOG.md` section as notes. `scripts/check-files.sh` checks
-  the files each job hands to the next.
+  `packaging/package.sh` and the APK in jobs that have no key, signs the APK and the checksums
+  in the job `sign`, whose environment `release` holds the keys and waits for its reviewer
+  (`scripts/sign-release.sh`, ADR 0042, ADR 0048), and for a tag publishes a GitHub release with
+  the version's `CHANGELOG.md` section as notes. `scripts/check-files.sh` checks the files each
+  job hands to the next.
 - `packaging/`: `install.sh` and `uninstall.sh`, shipped in each desktop tarball and usable
   from a checkout (binaries to `~/.local/bin`, the systemd user unit or launchd agent
   enabled), and `package.sh`. `scripts/`: `release.sh X.Y.Z` (bumps the one version

@@ -12,7 +12,8 @@
 # signing secrets, and it runs nothing the build jobs compiled. publish alone
 # may write to the repository, has no key, and runs only for a pushed tag. Each
 # job checks the files it is given against the checksums the job before it
-# reported.
+# reported. Those outputs are bare hashes, since GitHub drops a job's output when
+# it holds the text of a secret, and a key's alias may be a word in a file name.
 #
 # Assets:
 #   ligature-<v>-linux-x86_64.tar.gz, ligature-<v>-linux-aarch64.tar.gz
@@ -102,7 +103,7 @@ jobs:
       - name: Its checksum, for the sign job
         id: sum
         working-directory: dist
-        run: echo "${{ matrix.arch }}=$(sha256sum -- *.tar.gz)" >> "$GITHUB_OUTPUT"
+        run: echo "${{ matrix.arch }}=$(sha256sum -- *.tar.gz | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: built-linux-${{ matrix.arch }}
@@ -141,7 +142,7 @@ jobs:
       - name: Its checksum, for the sign job
         id: sum
         working-directory: dist
-        run: echo "sum=$(shasum -a 256 -- *.tar.gz)" >> "$GITHUB_OUTPUT"
+        run: echo "sum=$(shasum -a 256 -- *.tar.gz | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: built-macos-universal
@@ -188,7 +189,7 @@ jobs:
       - name: Its checksum, for the sign job
         id: sum
         working-directory: impl/android/dist
-        run: echo "sum=$(sha256sum -- *.apk)" >> "$GITHUB_OUTPUT"
+        run: echo "sum=$(sha256sum -- *.apk | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: built-android
@@ -200,7 +201,7 @@ jobs:
     runs-on: ubuntu-latest
     environment: release
     outputs:
-      sums: ${{ steps.sums.outputs.sums }}
+      sum: ${{ steps.sum.outputs.sum }}
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
@@ -215,10 +216,10 @@ jobs:
       - name: The files are the ones the build jobs made
         env:
           BUILT: |
-            ${{ needs.linux.outputs.x86_64 }}
-            ${{ needs.linux.outputs.aarch64 }}
-            ${{ needs.macos.outputs.sum }}
-            ${{ needs.android.outputs.sum }}
+            ${{ needs.linux.outputs.x86_64 }}  ligature-${{ needs.version.outputs.version }}-linux-x86_64.tar.gz
+            ${{ needs.linux.outputs.aarch64 }}  ligature-${{ needs.version.outputs.version }}-linux-aarch64.tar.gz
+            ${{ needs.macos.outputs.sum }}  ligature-${{ needs.version.outputs.version }}-macos-universal.tar.gz
+            ${{ needs.android.outputs.sum }}  ligature-${{ needs.version.outputs.version }}-android-unsigned.apk
         run: scripts/check-files.sh release <<< "$BUILT"
       - name: minisign, pinned by its checksum
         run: |
@@ -270,11 +271,10 @@ jobs:
           trap 'rm -f "$RUNNER_TEMP/release.key"' EXIT
           base64 -d <<< "$MINISIGN_SECRET_KEY" > "$RUNNER_TEMP/release.key"
           scripts/sign-release.sh release "$VERSION" "$RUNNER_TEMP/release.key"
-      - name: The checksums of all six files, for the publish job
-        id: sums
+      - name: One checksum over all six files and their names, for the publish job
+        id: sum
         working-directory: release
-        run: |
-          { echo "sums<<END"; sha256sum -- *; echo END; } >> "$GITHUB_OUTPUT"
+        run: echo "sum=$(sha256sum -- * | sha256sum | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ligature-${{ needs.version.outputs.version }}
@@ -297,8 +297,14 @@ jobs:
           path: release
       - name: The files are the ones the sign job signed
         env:
-          SIGNED: ${{ needs.sign.outputs.sums }}
-        run: scripts/check-files.sh release <<< "$SIGNED"
+          SIGNED: ${{ needs.sign.outputs.sum }}
+        working-directory: release
+        run: |
+          sha256sum -- *
+          if [ "$(sha256sum -- * | sha256sum | cut -d ' ' -f 1)" != "$SIGNED" ]; then
+            echo "::error::These are not the files the sign job signed"
+            exit 1
+          fi
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}

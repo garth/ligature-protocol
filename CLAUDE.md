@@ -259,8 +259,8 @@ The reference implementation is Rust and is also the production implementation
   `packaging/package.sh` and the APK in jobs that have no key, signs the APK and the checksums
   in the job `sign`, whose environment `release` holds the keys and waits for its reviewer
   (`scripts/sign-release.sh`, ADR 0042, ADR 0048), and for a tag publishes a GitHub release with
-  the version's `CHANGELOG.md` section as notes. `scripts/check-files.sh` checks the files each
-  job hands to the next.
+  the version's `CHANGELOG.md` section as notes. `scripts/check-files.sh` checks that
+  what the job receives is what the builds made.
 - `packaging/`: `install.sh` and `uninstall.sh`, shipped in each desktop tarball and usable
   from a checkout (binaries to `~/.local/bin`, the systemd user unit or launchd agent
   enabled), and `package.sh`. `scripts/`: `release.sh X.Y.Z` (bumps the one version

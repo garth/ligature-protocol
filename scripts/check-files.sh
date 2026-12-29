@@ -4,10 +4,9 @@
 #
 #   scripts/check-files.sh DIR < SUMS
 #
-# SUMS has a line per file, as sha256sum writes them. The release workflow
-# runs this on the files one job hands to the next, against the checksums the
-# first job reported, so that what is signed is what was built and what is
-# published is what was signed.
+# SUMS has a line per file, as sha256sum writes them. The release workflow's
+# sign job runs this on the packages it receives, against the checksums the
+# build jobs reported, so that what is signed is what was built.
 set -eu
 
 dir=$1

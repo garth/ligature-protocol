@@ -58,7 +58,10 @@ git commit -q -m "Release v$version"
 cat <<EOT
 committed the release of v$version on $(git branch --show-current). Next:
   git push -u origin $(git branch --show-current)    # then open a pull request against main
-once the pull request is merged, tag main's commit and push the tag to publish:
+once the pull request is merged, a dry run makes the signed packages to try, without
+publishing them; approve it on its page:
+  gh workflow run release.yml --ref main
+then tag main's commit, push the tag to publish, and approve that run too:
   git fetch origin && git tag -a v$version -m "Ligature Protocol v$version" origin/main
   git push origin v$version
 EOT

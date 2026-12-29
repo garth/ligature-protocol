@@ -22,6 +22,12 @@
 # directory is moved to the platform location before the service starts:
 #   Linux: mv data ~/.local/share/ligature
 #   macOS: mv data "$HOME/Library/Application Support/ligature"
+#
+# A tarball unpacked beside the SHA256SUMS of its release is checked against it
+# before anything is installed, and so is that file's signature when
+# SHA256SUMS.minisig is there and minisign or rsign is on PATH (#11). This
+# script came out of the same tarball and cannot vouch for it: the commands
+# under "Verifying a download" in the install guide, run before unpacking, do.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -34,6 +40,44 @@ for arg in "$@"; do
         *) source_dir=$(cd "$arg" && pwd) ;;
     esac
 done
+
+# The project's release key (ADR 0042), as lpctl has it compiled in.
+release_key=RWRG8kOII0tLS+Ll66WZ15knTjMWMnxqIxyRfwJRiMB64wBRsGxJy2BJ
+
+# Checks the tarball this directory was unpacked from, when it and the
+# release's SHA256SUMS are still beside it.
+check_download() {
+    package=$(basename "$here").tar.gz
+    signed=
+    cd "$here/.."
+    [ -f SHA256SUMS ] && [ -f "$package" ] || return 0
+    if [ ! -f SHA256SUMS.minisig ]; then
+        echo "note: no SHA256SUMS.minisig beside SHA256SUMS, so its signature is not checked"
+    elif command -v minisign >/dev/null 2>&1; then
+        minisign -V -q -P "$release_key" -m SHA256SUMS || refuse "SHA256SUMS is not signed by the project"
+        signed=yes
+    elif command -v rsign >/dev/null 2>&1; then
+        rsign verify -q -P "$release_key" -x SHA256SUMS.minisig SHA256SUMS \
+            || refuse "SHA256SUMS is not signed by the project"
+        signed=yes
+    else
+        echo "note: neither minisign nor rsign is on your PATH, so the signature of SHA256SUMS is not checked"
+    fi
+    expected=$(awk -v f="$package" '$2 == f || $2 == "*" f { print $1 }' SHA256SUMS)
+    [ -n "$expected" ] || refuse "SHA256SUMS does not list $package; it may be another release's"
+    if command -v sha256sum >/dev/null 2>&1; then
+        actual=$(sha256sum "$package")
+    else
+        actual=$(shasum -a 256 "$package")
+    fi
+    [ "${actual%% *}" = "$expected" ] || refuse "$package does not match SHA256SUMS"
+    echo "checked $package against SHA256SUMS${signed:+, which the project signed}"
+}
+refuse() {
+    echo "install.sh: $1; nothing was installed" >&2
+    exit 1
+}
+(check_download)
 
 bin_dir=${LIGATURE_BIN_DIR:-$HOME/.local/bin}
 app_dir=${LIGATURE_APP_DIR:-$HOME/Applications}

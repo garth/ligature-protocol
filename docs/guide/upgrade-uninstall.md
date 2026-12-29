@@ -10,7 +10,9 @@ not understand the new one.
 file against the project's release key (see
 [Verifying a download](install.md#verifying-a-download)) and the package against the
 checksum, then runs the package's `install.sh`, which replaces the binaries and restarts the
-service; your keys and devices stay. `lpctl upgrade --check` only says whether a newer
+service; your keys and devices stay. A release that does not verify is named and passed over
+for the next newest one, if that is still newer than yours. Everything is fetched over HTTPS
+from GitHub, and an address anywhere else is refused. `lpctl upgrade --check` only says whether a newer
 release exists. The same by hand: unpack the new tarball and run `./install.sh` again, which
 is also the way up from 0.1.1-alpha, whose `lpctl` has no `upgrade`; on a Mac coming from
 that version the daemon moves from `~/.local/bin` into `~/Applications/Ligature.app`, macOS

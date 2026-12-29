@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -21,6 +24,8 @@ jobs:
         working-directory: impl
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: xkbcommon, which the daemon links on Linux (ADR 0043)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libxkbcommon-dev xkb-data
@@ -48,6 +53,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: xkbcommon, which the daemon links on Linux (ADR 0043)
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libxkbcommon-dev xkb-data
       - uses: dtolnay/rust-toolchain@stable
@@ -73,6 +80,8 @@ jobs:
         working-directory: impl
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: xkbcommon, which the daemon links on Linux (ADR 0043)
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libxkbcommon-dev xkb-data
       - name: Read rust-version from the workspace
@@ -95,6 +104,8 @@ jobs:
         working-directory: impl
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: xkbcommon, which the daemon links on Linux (ADR 0043)
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libxkbcommon-dev xkb-data
       - uses: dtolnay/rust-toolchain@stable
@@ -122,6 +133,8 @@ jobs:
         working-directory: impl/android
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: xkbcommon, which the daemon links on Linux (ADR 0043)
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libxkbcommon-dev xkb-data
       - uses: actions/setup-java@v6
@@ -159,6 +172,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           manifest-path: impl/Cargo.toml
@@ -169,6 +184,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: DavidAnson/markdownlint-cli2-action@v25
         with:
           globs: |
@@ -179,6 +196,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -191,6 +210,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v7
         with:
           node-version: 22

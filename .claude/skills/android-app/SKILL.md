@@ -98,7 +98,8 @@ adb shell monkey -p org.ligatureprotocol.android -c android.intent.category.LAUN
 
 `adb` is `~/Android/Sdk/platform-tools/adb`. A reinstall keeps the phone's identity. The
 release APK is signed when `LIGATURE_ANDROID_KEYSTORE` and its password, alias and key
-password are set (the release workflow does), and unsigned otherwise.
+password are set, and unsigned otherwise; the release workflow builds it unsigned and signs it
+in its `sign` job with `apksigner`.
 
 ## Driving the phone from the tool shell
 

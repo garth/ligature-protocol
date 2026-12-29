@@ -233,11 +233,26 @@ carries. `scripts/release.sh X.Y.Z` bumps it to `X.Y.Z-alpha` (every release car
 the `-alpha` suffix while the project is alpha), dates the changelog section and commits;
 that commit goes to `main` through a pull request, and once it is merged the tag
 `vX.Y.Z-alpha` is made on `main` and pushed. Pushing the tag runs the release workflow,
-which builds the installers for every platform and publishes them as a GitHub release with
-the changelog section as its notes, marked a pre-release. The APK is signed with the
-keystore in the repository secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`,
-`ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`); without them it is signed with a key made for
-the run, which installs but cannot update an app signed with another key.
+which builds the installers for every platform, waits for approval, signs them and publishes
+them as a GitHub release with the changelog section as its notes, marked a pre-release.
+
+Between the merge and the tag, a dry run makes the same signed installers without publishing
+them: start the Release workflow by hand on `main` (Actions, Release, Run workflow), approve
+it, and download them from the run, where the artifact `ligature-X.Y.Z-alpha` holds the six
+files a release would have:
+
+```sh
+gh run download RUN_NUMBER -n ligature-X.Y.Z-alpha -D ligature-trial
+```
+
+A dry run is refused on any branch but `main`, and for a version that already has a tag.
+
+Signing runs in the GitHub environment `release`, whose reviewer approves each run and which
+holds the keys as secrets (ADR 0048): `MINISIGN_SECRET_KEY` for the checksum file, and
+`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and
+`ANDROID_KEY_PASSWORD` for the APK. The run fails and names the secret when one is missing.
+Create the environment with its reviewer before the workflow first runs, since GitHub makes a
+missing one without any.
 
 ## Roadmap
 

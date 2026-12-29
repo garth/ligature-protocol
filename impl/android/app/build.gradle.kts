@@ -139,7 +139,7 @@ val cargoNdk by tasks.registering(Exec::class) {
     commandLine(
         listOf(cargo, "ndk", "--manifest-path", cargoManifest.absolutePath) +
             rustAbis.flatMap { listOf("-t", it) } +
-            listOf("-o", rustJniLibs.get().asFile.absolutePath, "build", "-p", "ligature-android", "--release"),
+            listOf("-o", rustJniLibs.get().asFile.absolutePath, "build", "-p", "ligature-android", "--release", "--locked"),
     )
 }
 
@@ -153,7 +153,7 @@ val uniffiBindings by tasks.registering(Exec::class) {
     inputs.dir(rustJniLibs)
     outputs.dir(uniffiOut)
     commandLine(
-        cargo, "run", "--manifest-path", cargoManifest.absolutePath,
+        cargo, "run", "--locked", "--manifest-path", cargoManifest.absolutePath,
         "-p", "ligature-android", "--features", "bindgen", "--bin", "uniffi-bindgen", "--",
         "generate", "--library", rustJniLibs.get().file("arm64-v8a/libligature_android.so").asFile.absolutePath,
         "--language", "kotlin", "--no-format", "--out-dir", uniffiOut.get().asFile.absolutePath,

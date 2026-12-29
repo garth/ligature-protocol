@@ -5,7 +5,9 @@
 //! against the version asked for, and the tarball against its checksum. Only
 //! then is the tarball unpacked and its `install.sh` run, which replaces the
 //! binaries and restarts the service. A version no newer than the running one
-//! is never installed, so a replayed older release is refused.
+//! is never installed, so a replayed older release is refused. A newer release
+//! that does not verify is passed over for the next one that does (#11), and
+//! every request, a redirect's included, goes over HTTPS to GitHub's hosts.
 //!
 //! The daily check is the CLI's alone. An ordinary command reads a small file
 //! in the data directory ([`CHECK_FILE`]); when it is a day old the command
@@ -18,7 +20,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use lp_core::Error;
 use lp_core::paths::Locations;
@@ -32,6 +34,13 @@ pub const RELEASE_PUBLIC_KEY: &str = "RWRG8kOII0tLS+Ll66WZ15knTjMWMnxqIxyRfwJRiM
 /// The releases listing: GitHub's API, newest first.
 pub const RELEASES_URL: &str =
     "https://api.github.com/repos/garth/ligature-protocol/releases?per_page=20";
+/// Where a request may go: GitHub's API and pages, and the hosts it redirects a
+/// download to, which have changed name before.
+pub const RELEASE_ORIGINS: [&str; 3] = [
+    "https://api.github.com",
+    "https://github.com",
+    "https://*.githubusercontent.com",
+];
 /// Set to anything to switch the daily check off.
 pub const NO_CHECK_ENV: &str = "LIGATURE_NO_UPDATE_CHECK";
 /// The daily check's file, in the data directory.
@@ -46,6 +55,8 @@ const TARBALL_LIMIT: u64 = 256 * 1024 * 1024;
 const SMALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long the download may take in all.
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+/// How many redirects one request may follow.
+const MAX_REDIRECTS: usize = 5;
 const USER_AGENT: &str = concat!(
     "lpctl/",
     env!("CARGO_PKG_VERSION"),
@@ -60,6 +71,28 @@ pub struct Source {
     pub releases_url: String,
     /// The minisign public key that signs `SHA256SUMS`, base64.
     pub public_key: String,
+    /// The origins (scheme, host and port) a request may go to; `https://*.x`
+    /// stands for every host under `x`.
+    pub origins: Vec<String>,
+}
+
+impl Source {
+    /// Whether `url` is on one of the origins.
+    fn allows(&self, url: &ureq::http::Uri) -> bool {
+        let (Some(scheme), Some(authority)) = (url.scheme_str(), url.authority()) else {
+            return false;
+        };
+        self.origins.iter().any(|origin| {
+            let Some((allowed_scheme, allowed)) = origin.split_once("://") else {
+                return false;
+            };
+            scheme == allowed_scheme
+                && match allowed.strip_prefix('*') {
+                    Some(suffix) => authority.as_str().ends_with(suffix),
+                    None => authority.as_str() == allowed,
+                }
+        })
+    }
 }
 
 impl Default for Source {
@@ -67,6 +100,7 @@ impl Default for Source {
         Self {
             releases_url: RELEASES_URL.to_owned(),
             public_key: RELEASE_PUBLIC_KEY.to_owned(),
+            origins: RELEASE_ORIGINS.map(str::to_owned).to_vec(),
         }
     }
 }
@@ -105,38 +139,28 @@ struct ListedRelease {
     assets: Vec<Asset>,
 }
 
-/// The newest release a running `current` may move to: never a draft, and a
-/// pre-release only while `current` is one itself. `None` when the listing
-/// has nothing eligible.
+/// The releases a running `current` may move to, newest first: never a draft,
+/// and a pre-release only while `current` is one itself.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Decode`] when the listing is not the API's JSON.
-pub fn latest(listing: &str, current: &Version) -> Result<Option<Release>, Error> {
+pub fn eligible(listing: &str, current: &Version) -> Result<Vec<Release>, Error> {
     let listed: Vec<ListedRelease> = serde_json::from_str(listing)
         .map_err(|e| Error::Decode(format!("releases listing: {e}")))?;
-    let mut best: Option<Release> = None;
-    for release in listed {
-        if release.draft {
-            continue;
-        }
-        let Some(tag) = release.tag_name.strip_prefix('v') else {
-            continue;
-        };
-        let Ok(version) = Version::parse(tag) else {
-            continue;
-        };
-        if !version.pre.is_empty() && current.pre.is_empty() {
-            continue;
-        }
-        if best.as_ref().is_none_or(|b| version > b.version) {
-            best = Some(Release {
+    let mut releases: Vec<Release> = listed
+        .into_iter()
+        .filter(|release| !release.draft)
+        .filter_map(|release| {
+            let version = Version::parse(release.tag_name.strip_prefix('v')?).ok()?;
+            (version.pre.is_empty() || !current.pre.is_empty()).then_some(Release {
                 version,
                 assets: release.assets,
-            });
-        }
-    }
-    Ok(best)
+            })
+        })
+        .collect();
+    releases.sort_by(|a, b| b.version.cmp(&a.version));
+    Ok(releases)
 }
 
 /// The tarball's name for a platform: `linux` with the machine's architecture,
@@ -245,57 +269,69 @@ impl Upgrader {
 
     /// Finds the newest release and, unless `check_only`, verifies it,
     /// unpacks it and runs its `install.sh`, with progress and the
-    /// installer's output on `out`.
+    /// installer's output on `out`. A release that does not verify, or lacks a
+    /// file, is passed over for the next newest that is still newer than
+    /// `current`.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Transport`] when a request fails, the verification
-    /// errors of [`verify_checksums`] and [`checksum_of`], and [`Error::Io`]
-    /// when the tarball does not unpack or `install.sh` fails.
+    /// Returns [`Error::Transport`] when a request fails or would leave the
+    /// source's origins, the verification errors of [`verify_checksums`] and
+    /// [`checksum_of`] for the newest release when none verifies, and
+    /// [`Error::Io`] when the tarball does not unpack or `install.sh` fails.
     pub fn run(&self, check_only: bool, out: &mut dyn Write) -> Result<Outcome, Error> {
-        let agent = agent();
-        let listing = get(
-            &agent,
-            &self.source.releases_url,
-            SMALL_LIMIT,
-            SMALL_TIMEOUT,
-            "application/vnd.github+json",
-        )?;
-        let listing = String::from_utf8(listing)
-            .map_err(|e| Error::Decode(format!("releases listing: {e}")))?;
-        let Some(release) = latest(&listing, &self.current)? else {
-            return Ok(Outcome::UpToDate);
-        };
-        if release.version <= self.current {
+        let client = Client::new(&self.source);
+        let mut newer = eligible(&client.listing()?, &self.current)?;
+        newer.retain(|release| release.version > self.current);
+        if newer.is_empty() {
             return Ok(Outcome::UpToDate);
         }
         if check_only {
-            return Ok(Outcome::Available(release.version));
+            return Ok(Outcome::Available(newer.remove(0).version));
         }
-        let name = asset_name(&release.version, self.os, self.arch)
-            .ok_or(Error::Unimplemented("a release package for this platform"))?;
+        let mut refused = None;
+        for release in newer {
+            let name = asset_name(&release.version, self.os, self.arch)
+                .ok_or(Error::Unimplemented("a release package for this platform"))?;
+            match self.fetch(&client, &release, &name, out) {
+                Ok(tarball) => {
+                    install(&name, &tarball, out)?;
+                    return Ok(Outcome::Installed(release.version));
+                }
+                Err(e @ (Error::InvalidSignature(_) | Error::Decode(_))) => {
+                    write_line(out, &format!("not installing {}: {e}", release.version))?;
+                    refused.get_or_insert(e);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Err(refused.expect("a release that was not installed was refused"))
+    }
+
+    /// Downloads `release`'s tarball `name`, once its checksum file verifies,
+    /// and checks it against that file.
+    fn fetch(
+        &self,
+        client: &Client<'_>,
+        release: &Release,
+        name: &str,
+        out: &mut dyn Write,
+    ) -> Result<Vec<u8>, Error> {
         let url = |file: &str| {
             release
                 .assets
                 .iter()
                 .find(|a| a.name == file)
-                .map(|a| a.url.clone())
+                .map(|a| a.url.as_str())
                 .ok_or_else(|| Error::Decode(format!("release {} has no {file}", release.version)))
         };
         write_line(
             out,
             &format!("found {}; fetching its checksums", release.version),
         )?;
-        let sums = get(
-            &agent,
-            &url("SHA256SUMS")?,
-            SMALL_LIMIT,
-            SMALL_TIMEOUT,
-            "*/*",
-        )?;
-        let signature = get(
-            &agent,
-            &url("SHA256SUMS.minisig")?,
+        let sums = client.get(url("SHA256SUMS")?, SMALL_LIMIT, SMALL_TIMEOUT, "*/*")?;
+        let signature = client.get(
+            url("SHA256SUMS.minisig")?,
             SMALL_LIMIT,
             SMALL_TIMEOUT,
             "*/*",
@@ -305,33 +341,39 @@ impl Upgrader {
         verify_checksums(&sums, &signature, &self.source.public_key, &release.version)?;
         let sums =
             String::from_utf8(sums).map_err(|e| Error::Decode(format!("SHA256SUMS: {e}")))?;
-        let expected = checksum_of(&sums, &name)?;
+        let expected = checksum_of(&sums, name)?;
         write_line(out, &format!("downloading {name}"))?;
-        let tarball = get(&agent, &url(&name)?, TARBALL_LIMIT, DOWNLOAD_TIMEOUT, "*/*")?;
+        let tarball = client.get(url(name)?, TARBALL_LIMIT, DOWNLOAD_TIMEOUT, "*/*")?;
         let actual: [u8; 32] = Sha256::digest(&tarball).into();
         if actual != expected {
             return Err(Error::InvalidSignature(format!(
                 "{name} does not match its checksum"
             )));
         }
-        let dir = tempfile::tempdir().map_err(|e| Error::Io(e.to_string()))?;
-        std::fs::write(dir.path().join(&name), &tarball).map_err(|e| Error::Io(e.to_string()))?;
-        let unpacked = unpack(dir.path(), &name)?;
-        write_line(out, "running its install.sh")?;
-        let output = Command::new("sh")
-            .arg("install.sh")
-            .current_dir(&unpacked)
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| Error::Io(format!("install.sh: {e}")))?;
-        out.write_all(&output.stdout)
-            .and_then(|()| out.write_all(&output.stderr))
-            .map_err(|e| Error::Io(e.to_string()))?;
-        if !output.status.success() {
-            return Err(Error::Io(format!("install.sh failed ({})", output.status)));
-        }
-        Ok(Outcome::Installed(release.version))
+        Ok(tarball)
     }
+}
+
+/// Unpacks a verified tarball and runs its `install.sh`, with its output on
+/// `out`.
+fn install(name: &str, tarball: &[u8], out: &mut dyn Write) -> Result<(), Error> {
+    let dir = tempfile::tempdir().map_err(|e| Error::Io(e.to_string()))?;
+    std::fs::write(dir.path().join(name), tarball).map_err(|e| Error::Io(e.to_string()))?;
+    let unpacked = unpack(dir.path(), name)?;
+    write_line(out, "running its install.sh")?;
+    let output = Command::new("sh")
+        .arg("install.sh")
+        .current_dir(&unpacked)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| Error::Io(format!("install.sh: {e}")))?;
+    out.write_all(&output.stdout)
+        .and_then(|()| out.write_all(&output.stderr))
+        .map_err(|e| Error::Io(e.to_string()))?;
+    if !output.status.success() {
+        return Err(Error::Io(format!("install.sh failed ({})", output.status)));
+    }
+    Ok(())
 }
 
 /// Unpacks `dir/name` with the system's `tar` and returns the directory it
@@ -358,42 +400,87 @@ fn write_line(out: &mut dyn Write, line: &str) -> Result<(), Error> {
     writeln!(out, "{line}").map_err(|e| Error::Io(e.to_string()))
 }
 
-fn agent() -> ureq::Agent {
-    // The sessions' ring provider rather than ureq's default, aws-lc-rs.
-    let tls = ureq::tls::TlsConfig::builder()
-        .provider(ureq::tls::TlsProvider::Rustls)
-        .unversioned_rustls_crypto_provider(lp_crypto::session::provider())
-        .build();
-    ureq::Agent::config_builder()
-        .user_agent(USER_AGENT)
-        .tls_config(tls)
-        .timeout_connect(Some(Duration::from_secs(20)))
-        .build()
-        .new_agent()
+/// The HTTP client for one source, which goes only where that source allows.
+struct Client<'a> {
+    source: &'a Source,
+    agent: ureq::Agent,
 }
 
-/// One GET, bounded in size and time. A status outside 2xx is an error.
-fn get(
-    agent: &ureq::Agent,
-    url: &str,
-    limit: u64,
-    timeout: Duration,
-    accept: &str,
-) -> Result<Vec<u8>, Error> {
-    let mut response = agent
-        .get(url)
-        .config()
-        .timeout_global(Some(timeout))
-        .build()
-        .header("Accept", accept)
-        .call()
-        .map_err(|e| Error::Transport(format!("{url}: {e}")))?;
-    response
-        .body_mut()
-        .with_config()
-        .limit(limit)
-        .read_to_vec()
-        .map_err(|e| Error::Transport(format!("{url}: {e}")))
+impl<'a> Client<'a> {
+    fn new(source: &'a Source) -> Self {
+        // The sessions' ring provider rather than ureq's default, aws-lc-rs.
+        let tls = ureq::tls::TlsConfig::builder()
+            .provider(ureq::tls::TlsProvider::Rustls)
+            .unversioned_rustls_crypto_provider(lp_crypto::session::provider())
+            .build();
+        let agent = ureq::Agent::config_builder()
+            .user_agent(USER_AGENT)
+            .tls_config(tls)
+            .https_only(source.origins.iter().all(|o| o.starts_with("https://")))
+            // Followed in `get`, which checks where each one leads.
+            .max_redirects(0)
+            .max_redirects_will_error(false)
+            .timeout_connect(Some(Duration::from_secs(20)))
+            .build()
+            .new_agent();
+        Self { source, agent }
+    }
+
+    /// The releases listing.
+    fn listing(&self) -> Result<String, Error> {
+        let listing = self.get(
+            &self.source.releases_url,
+            SMALL_LIMIT,
+            SMALL_TIMEOUT,
+            "application/vnd.github+json",
+        )?;
+        String::from_utf8(listing).map_err(|e| Error::Decode(format!("releases listing: {e}")))
+    }
+
+    /// One GET, bounded in size and time, that follows redirects within the
+    /// source's origins. A status outside 2xx is an error.
+    fn get(
+        &self,
+        url: &str,
+        limit: u64,
+        timeout: Duration,
+        accept: &str,
+    ) -> Result<Vec<u8>, Error> {
+        let started = Instant::now();
+        let mut url = url.to_owned();
+        for _ in 0..=MAX_REDIRECTS {
+            let failed = |e: &dyn std::fmt::Display| Error::Transport(format!("{url}: {e}"));
+            let uri: ureq::http::Uri = url.parse().map_err(|e| failed(&e))?;
+            if !self.source.allows(&uri) {
+                return Err(failed(&"not an address releases are fetched from"));
+            }
+            let mut response = self
+                .agent
+                .get(uri)
+                .config()
+                .timeout_global(Some(timeout.saturating_sub(started.elapsed())))
+                .build()
+                .header("Accept", accept)
+                .call()
+                .map_err(|e| failed(&e))?;
+            if response.status().is_redirection() {
+                let location = response
+                    .headers()
+                    .get("Location")
+                    .and_then(|l| l.to_str().ok())
+                    .ok_or_else(|| failed(&"a redirect to nowhere"))?;
+                url = location.to_owned();
+                continue;
+            }
+            return response
+                .body_mut()
+                .with_config()
+                .limit(limit)
+                .read_to_vec()
+                .map_err(|e| failed(&e));
+        }
+        Err(Error::Transport(format!("{url}: too many redirects")))
+    }
 }
 
 /// The daily check's file: when it last ran and the newest version it found.
@@ -523,16 +610,9 @@ fn spawn_refresh(data_dir: &Path) {
 /// [`Error::Decode`] when it does not parse and [`Error::Io`] when the file
 /// cannot be written.
 pub fn refresh(source: &Source, locations: &Locations, current: &Version) -> Result<(), Error> {
-    let listing = get(
-        &agent(),
-        &source.releases_url,
-        SMALL_LIMIT,
-        SMALL_TIMEOUT,
-        "application/vnd.github+json",
-    )?;
-    let listing =
-        String::from_utf8(listing).map_err(|e| Error::Decode(format!("releases listing: {e}")))?;
-    let latest = latest(&listing, current)?.map(|r| r.version.to_string());
+    let latest = eligible(&Client::new(source).listing()?, current)?
+        .first()
+        .map(|r| r.version.to_string());
     write_check(
         &locations.data_dir.join(CHECK_FILE),
         &Check {
@@ -723,7 +803,7 @@ mod tests {
     }
 
     #[test]
-    fn latest_picks_the_highest_eligible_release() {
+    fn eligible_releases_come_newest_first() {
         let l = listing(&[
             ("v0.1.0-alpha", false),
             ("v0.3.0-alpha", true),
@@ -731,28 +811,85 @@ mod tests {
             ("not-a-version", false),
             ("v0.1.1-alpha", false),
         ]);
-        let found = latest(&l, &v("0.1.0-alpha")).unwrap().unwrap();
-        assert_eq!(found.version, v("0.2.0-alpha"));
-        assert_eq!(found.assets[0].url, "http://x/v0.2.0-alpha/SHA256SUMS");
+        let versions = |listing: &str, current: &str| -> Vec<String> {
+            eligible(listing, &v(current))
+                .unwrap()
+                .iter()
+                .map(|r| r.version.to_string())
+                .collect()
+        };
+        assert_eq!(
+            versions(&l, "0.1.0-alpha"),
+            ["0.2.0-alpha", "0.1.1-alpha", "0.1.0-alpha"]
+        );
+        assert_eq!(
+            eligible(&l, &v("0.1.0-alpha")).unwrap()[0].assets[0].url,
+            "http://x/v0.2.0-alpha/SHA256SUMS"
+        );
         // A stable version never moves to a pre-release.
-        assert!(latest(&l, &v("0.1.0")).unwrap().is_none());
+        assert!(versions(&l, "0.1.0").is_empty());
         let with_stable = listing(&[("v0.2.0-alpha", false), ("v0.1.5", false)]);
+        assert_eq!(versions(&with_stable, "0.1.0"), ["0.1.5"]);
         assert_eq!(
-            latest(&with_stable, &v("0.1.0")).unwrap().unwrap().version,
-            v("0.1.5")
+            versions(&with_stable, "0.1.0-alpha"),
+            ["0.2.0-alpha", "0.1.5"]
         );
-        assert_eq!(
-            latest(&with_stable, &v("0.1.0-alpha"))
-                .unwrap()
-                .unwrap()
-                .version,
-            v("0.2.0-alpha")
-        );
-        assert!(latest("[]", &v("0.1.0")).unwrap().is_none());
+        assert!(versions("[]", "0.1.0").is_empty());
         assert!(matches!(
-            latest("nonsense", &v("0.1.0")),
+            eligible("nonsense", &v("0.1.0")),
             Err(Error::Decode(_))
         ));
+    }
+
+    #[test]
+    fn requests_go_to_githubs_hosts_over_https_alone() {
+        let source = Source::default();
+        let allows = |url: &str| source.allows(&url.parse().unwrap());
+        assert!(allows(RELEASES_URL));
+        assert!(allows(
+            "https://github.com/garth/ligature-protocol/releases/download/v1/SHA256SUMS"
+        ));
+        assert!(allows("https://release-assets.githubusercontent.com/x?y=z"));
+        assert!(!allows("http://github.com/x"));
+        assert!(!allows("https://github.com.example.org/x"));
+        assert!(!allows("https://github.com@example.org/x"));
+        assert!(!allows("https://example.org/github.com"));
+        assert!(!allows("https://examplegithubusercontent.com/x"));
+        assert!(!allows("/releases"));
+    }
+
+    #[test]
+    fn a_redirect_is_followed_within_the_origins_and_refused_outside() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let to = |location: &str| Reply::Redirect(location.to_owned());
+        serve_on(
+            listener,
+            HashMap::from([
+                ("/file".to_owned(), Reply::Body(b"here".to_vec())),
+                ("/near".to_owned(), to(&format!("{base}/file"))),
+                ("/far".to_owned(), to("http://example.org/file")),
+                ("/loop".to_owned(), to(&format!("{base}/loop"))),
+            ]),
+        );
+        let source = Source {
+            origins: vec![base.clone()],
+            ..Source::default()
+        };
+        let client = Client::new(&source);
+        let get = |path: &str| client.get(&format!("{base}{path}"), 100, SMALL_TIMEOUT, "*/*");
+        assert_eq!(get("/near").unwrap(), b"here");
+        let refused = get("/far").unwrap_err().to_string();
+        assert!(refused.contains("http://example.org/file"), "{refused}");
+        let looped = get("/loop").unwrap_err().to_string();
+        assert!(looped.contains("too many redirects"), "{looped}");
+        assert!(matches!(get("/none"), Err(Error::Transport(_))));
+    }
+
+    #[test]
+    fn install_sh_checks_against_the_same_key() {
+        let install = include_str!("../../../../packaging/install.sh");
+        assert!(install.contains(&format!("release_key={RELEASE_PUBLIC_KEY}\n")));
     }
 
     #[test]
@@ -827,13 +964,21 @@ mod tests {
         assert!(read_check(&path).is_none());
     }
 
-    /// A fake release on a loopback server: a tarball whose `install.sh`
-    /// writes `marker`, its checksums signed by `key` with `comment`, and a
-    /// listing naming the version. `tamper` changes the tarball after it was
-    /// summed.
+    /// Fake releases on a loopback server, and the file the one installed
+    /// writes the directory it ran in to.
     struct FakeRelease {
         base: String,
         marker: PathBuf,
+    }
+
+    /// One release to fake: a tarball whose `install.sh` writes the marker,
+    /// and its checksums signed by `key` with `comment`, or not signed.
+    /// `tamper` changes the tarball after it was summed.
+    struct Fake<'a> {
+        version: &'a str,
+        key: &'a TestKey,
+        comment: Option<&'a str>,
+        tamper: bool,
     }
 
     fn fake_release(
@@ -843,50 +988,84 @@ mod tests {
         comment: &str,
         tamper: bool,
     ) -> FakeRelease {
-        let name = format!("ligature-{version}-linux-x86_64");
-        let unpacked = dir.join(&name);
-        std::fs::create_dir_all(&unpacked).unwrap();
-        let marker = dir.join("install-ran");
-        std::fs::write(
-            unpacked.join("install.sh"),
-            format!(
-                "#!/bin/sh\necho installing from \"$PWD\"\necho \"$PWD\" > '{}'\n",
-                marker.display()
-            ),
+        fake_releases(
+            dir,
+            &[Fake {
+                version,
+                key,
+                comment: Some(comment),
+                tamper,
+            }],
         )
-        .unwrap();
-        let tarball = format!("{name}.tar.gz");
-        let status = Command::new("tar")
-            .args(["-czf", &tarball, &name])
-            .current_dir(dir)
-            .status()
-            .unwrap();
-        assert!(status.success());
-        let mut bytes = std::fs::read(dir.join(&tarball)).unwrap();
-        let sums = format!("{}  {tarball}\n", hex::encode(Sha256::digest(&bytes)));
-        if tamper {
-            bytes.push(0);
-        }
-        let sig = key.sign(sums.as_bytes(), comment);
-        let mut routes = HashMap::new();
-        routes.insert(format!("/dl/{tarball}"), bytes);
-        routes.insert("/dl/SHA256SUMS".to_owned(), sums.into_bytes());
-        routes.insert("/dl/SHA256SUMS.minisig".to_owned(), sig.into_bytes());
+    }
+
+    fn fake_releases(dir: &Path, releases: &[Fake<'_>]) -> FakeRelease {
+        let marker = dir.join("install-ran");
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        let listing = format!(
-            r#"[{{"tag_name":"v{version}","draft":false,"prerelease":true,"assets":[
-                {{"name":"{tarball}","browser_download_url":"{base}/dl/{tarball}"}},
-                {{"name":"SHA256SUMS","browser_download_url":"{base}/dl/SHA256SUMS"}},
-                {{"name":"SHA256SUMS.minisig","browser_download_url":"{base}/dl/SHA256SUMS.minisig"}}]}}]"#
-        );
-        routes.insert("/releases".to_owned(), listing.into_bytes());
+        let mut routes = HashMap::new();
+        let mut listed = Vec::new();
+        for release in releases {
+            let version = release.version;
+            let name = format!("ligature-{version}-linux-x86_64");
+            let unpacked = dir.join(&name);
+            std::fs::create_dir_all(&unpacked).unwrap();
+            std::fs::write(
+                unpacked.join("install.sh"),
+                format!(
+                    "#!/bin/sh\necho installing from \"$PWD\"\necho \"$PWD\" > '{}'\n",
+                    marker.display()
+                ),
+            )
+            .unwrap();
+            let tarball = format!("{name}.tar.gz");
+            let status = Command::new("tar")
+                .args(["-czf", &tarball, &name])
+                .current_dir(dir)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            let mut bytes = std::fs::read(dir.join(&tarball)).unwrap();
+            let sums = format!("{}  {tarball}\n", hex::encode(Sha256::digest(&bytes)));
+            if release.tamper {
+                bytes.push(0);
+            }
+            let mut files = vec![(tarball, bytes)];
+            if let Some(comment) = release.comment {
+                let sig = release.key.sign(sums.as_bytes(), comment);
+                files.push(("SHA256SUMS.minisig".to_owned(), sig.into_bytes()));
+            }
+            files.push(("SHA256SUMS".to_owned(), sums.into_bytes()));
+            let assets: Vec<String> = files
+                .into_iter()
+                .map(|(file, bytes)| {
+                    let path = format!("/dl/{version}/{file}");
+                    let asset =
+                        format!(r#"{{"name":"{file}","browser_download_url":"{base}{path}"}}"#);
+                    routes.insert(path, Reply::Body(bytes));
+                    asset
+                })
+                .collect();
+            listed.push(format!(
+                r#"{{"tag_name":"v{version}","draft":false,"prerelease":true,"assets":[{}]}}"#,
+                assets.join(",")
+            ));
+        }
+        let listing = format!("[{}]", listed.join(","));
+        routes.insert("/releases".to_owned(), Reply::Body(listing.into_bytes()));
         serve_on(listener, routes);
         FakeRelease { base, marker }
     }
 
+    /// What the loopback server answers a path with.
+    #[derive(Clone)]
+    enum Reply {
+        Body(Vec<u8>),
+        Redirect(String),
+    }
+
     /// A loopback HTTP server for the files of a fake release, keyed by path.
-    fn serve_on(listener: TcpListener, routes: HashMap<String, Vec<u8>>) {
+    fn serve_on(listener: TcpListener, routes: HashMap<String, Reply>) {
         let routes = Arc::new(Mutex::new(routes));
         std::thread::spawn(move || {
             for stream in listener.incoming() {
@@ -905,10 +1084,14 @@ mod tests {
                             break;
                         }
                     }
-                    let body = routes.lock().unwrap().get(&path).cloned();
+                    let reply = routes.lock().unwrap().get(&path).cloned();
                     let mut stream = reader.into_inner();
-                    let response = match body {
-                        Some(body) => {
+                    let response = match reply {
+                        Some(Reply::Redirect(location)) => format!(
+                            "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        )
+                        .into_bytes(),
+                        Some(Reply::Body(body)) => {
                             let mut r = format!(
                                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                                 body.len()
@@ -931,6 +1114,7 @@ mod tests {
             source: Source {
                 releases_url: format!("{}/releases", release.base),
                 public_key: key.public(),
+                origins: vec![release.base.clone()],
             },
             current: v(current),
             os: "linux",
@@ -1066,6 +1250,49 @@ mod tests {
     }
 
     #[test]
+    fn a_release_that_does_not_verify_is_passed_over_for_the_next_newest() {
+        let dir = tempfile::tempdir().unwrap();
+        let (key, other) = (TestKey::new(1), TestKey::new(2));
+        let fake = |version, key, comment, tamper| Fake {
+            version,
+            key,
+            comment,
+            tamper,
+        };
+        let releases = [
+            fake("0.6.0", &key, Some("ligature-protocol v0.6.0"), false),
+            fake("0.7.0", &key, Some("ligature-protocol v0.7.0"), false),
+            fake("0.8.0", &key, Some("ligature-protocol v0.8.0"), true),
+            fake("0.9.0", &other, Some("ligature-protocol v0.9.0"), false),
+            fake("1.0.0", &key, None, false),
+        ];
+        let release = fake_releases(dir.path(), &releases);
+        let mut out = Vec::new();
+        let outcome = upgrader(&release, &key, "0.5.0")
+            .run(false, &mut out)
+            .unwrap();
+        assert_eq!(outcome, Outcome::Installed(v("0.7.0")));
+        let out = String::from_utf8(out).unwrap();
+        for passed_over in ["1.0.0", "0.9.0", "0.8.0"] {
+            assert!(
+                out.contains(&format!("not installing {passed_over}: ")),
+                "{out}"
+            );
+        }
+        let ran_in = std::fs::read_to_string(&release.marker).unwrap();
+        assert!(ran_in.trim().ends_with("ligature-0.7.0-linux-x86_64"));
+
+        // Nothing newer than the running version verifies: the newest's fault
+        // is the answer, and the older release stays where it is.
+        std::fs::remove_file(&release.marker).unwrap();
+        let err = upgrader(&release, &key, "0.7.0")
+            .run(false, &mut Vec::new())
+            .unwrap_err();
+        assert!(err.to_string().contains("1.0.0"), "{err}");
+        assert!(!release.marker.exists());
+    }
+
+    #[test]
     fn refresh_writes_what_the_listing_says() {
         let dir = tempfile::tempdir().unwrap();
         let key = TestKey::new(1);
@@ -1084,6 +1311,7 @@ mod tests {
         let source = Source {
             releases_url: format!("{}/releases", release.base),
             public_key: key.public(),
+            origins: vec![release.base.clone()],
         };
         refresh(&source, &locations, &v("0.1.1-alpha")).unwrap();
         let check = read_check(&data.join(CHECK_FILE)).unwrap();

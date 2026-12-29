@@ -208,6 +208,11 @@ The first command prints the trusted comment, `ligature-protocol v<version>`, wh
 name the release you downloaded; the second prints `OK` for each file present. A release
 whose checksum file does not verify is not the project's.
 
+Run them before you unpack. When the tarball, `SHA256SUMS` and `SHA256SUMS.minisig` are in the
+directory you unpack in, `install.sh` makes the same checks before it installs anything and
+stops if one fails, but it came out of the tarball it is checking. It says so when it cannot
+check the signature because neither `minisign` nor `rsign` is installed.
+
 ## Where things live
 
 | | Linux | macOS | Android |

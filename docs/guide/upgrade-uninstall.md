@@ -15,12 +15,13 @@ for the next newest one, if that is still newer than yours. Everything is fetche
 from GitHub, and an address anywhere else is refused. `lpctl upgrade --check` only says whether
 a newer release exists, and names one only when its checksum file verifies. The same by hand:
 [verify the new tarball](install.md#verifying-a-download), unpack it and run
-`./install.sh --verified` again, which is also the way up from 0.1.1-alpha, whose `lpctl` has no
-`upgrade`; on a Mac coming from that version the daemon moves from `~/.local/bin` into
-`~/Applications/Ligature.app`, macOS asks for its notifications again, and the old
-`~/.local/bin/ligatured` is left for you to delete. A release that changes the store's layout
-brings it forward on the next start; the change is one way, so a copy of the data directory
-(see [Where things live](install.md#where-things-live)) beforehand is the way back.
+`./install.sh --verified` again (`./install.sh` alone for 0.2.0-alpha and earlier), which is
+also the way up from 0.1.1-alpha, whose `lpctl` has no `upgrade`; on a Mac coming from that
+version the daemon moves from `~/.local/bin` into `~/Applications/Ligature.app`, macOS asks for
+its notifications again, and the old `~/.local/bin/ligatured` is left for you to delete. A
+release that changes the store's layout brings it forward on the next start; the change is one
+way, so a copy of the data directory (see [Where things live](install.md#where-things-live))
+beforehand is the way back.
 
 Once a day, when you run any `lpctl` command on a terminal, it asks the releases page for the
 newest version and, when there is one newer than yours whose checksum file verifies, ends with

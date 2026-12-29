@@ -23,11 +23,13 @@
 #   Linux: mv data ~/.local/share/ligature
 #   macOS: mv data "$HOME/Library/Application Support/ligature"
 #
-# --verified says that the release this script came in was checked before it was
-# unpacked, as the install guide shows. A release's own directory is installed
-# only with it, since a script cannot vouch for the tarball it came out of.
-# `lpctl upgrade` checks the tarball itself; up to 0.2.0-alpha it runs this
-# script without the option, so having lpctl as the parent counts too (#11).
+# --verified says that you checked the release this script came in before you
+# unpacked it, as the install guide shows. The script checks nothing itself and
+# cannot: a changed tarball would bring its own install.sh. Without the option
+# it stops with a reminder when it would install a release's own directory. The
+# reminder is left out when the program that started the script is called lpctl,
+# whichever program that is, since `lpctl upgrade` checks the tarball before it
+# unpacks it and up to 0.2.0-alpha runs this script without the option (#11).
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd -P)
@@ -38,7 +40,7 @@ for arg in "$@"; do
     case $arg in
         --no-start) start=no ;;
         --verified) verified=yes ;;
-        --help|-h) sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        --help|-h) sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) source_dir=$(cd "$arg" && pwd -P) ;;
     esac
 done
@@ -56,7 +58,7 @@ done
 parent=$(ps -o comm= -p "$PPID" 2>/dev/null || cat "/proc/$PPID/comm" 2>/dev/null || true)
 if [ "$source_dir" = "$here" ] && [ -z "$verified" ] && [ "${parent##*/}" != lpctl ]; then
     cat >&2 <<EOT
-install.sh: nothing was installed, since this release has not been checked.
+install.sh: nothing was installed, since --verified was not given.
 Check the tarball against the project's release key before you unpack it, as in
   https://ligatureprotocol.org/guide/install.html#verifying-a-download
 then unpack it and run: ./install.sh --verified

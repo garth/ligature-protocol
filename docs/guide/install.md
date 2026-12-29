@@ -23,8 +23,7 @@ key is:
 RWRG8kOII0tLS+Ll66WZ15knTjMWMnxqIxyRfwJRiMB64wBRsGxJy2BJ
 ```
 
-1. Install `minisign` from your package manager (`brew install minisign` on a Mac), or
-    `rsign`.
+1. Install `minisign` from your package manager (`brew install minisign` on a Mac).
 2. Download the package for your platform, `SHA256SUMS` and `SHA256SUMS.minisig` into the same
     new directory, and keep their names.
 3. In that directory, on Linux:
@@ -55,18 +54,29 @@ The daemon runs as a systemd user service and expects a Wayland session for the 
 (Hyprland is the first target; any compositor with the `wlr-data-control` protocol should
 work) and a notification daemon on the session bus for notifications.
 
-1. [Verify the download](#verifying-a-download), then unpack the tarball and run the installer:
+1. [Verify the download](#verifying-a-download), then unpack the tarball:
 
     ```sh
     tar xzf ligature-<version>-linux-x86_64.tar.gz
     cd ligature-<version>-linux-x86_64
+    ```
+
+    and run its installer. From 0.3.0-alpha on:
+
+    ```sh
     ./install.sh --verified
     ```
 
-    `--verified` tells the installer that you have checked the tarball. It installs nothing
-    from a release without it.
+    Up to 0.2.0-alpha, whose installer stops at that option:
 
-    It copies `ligatured`, `lpctl` and `lpview` to `~/.local/bin`, installs the `ligatured`
+    ```sh
+    ./install.sh
+    ```
+
+    `--verified` says that you have checked the tarball. The installer cannot check that for
+    you, since it comes out of the same tarball: without the option it stops and reminds you.
+
+    The installer copies `ligatured`, `lpctl` and `lpview` to `~/.local/bin`, installs the `ligatured`
     user unit and starts it. Make sure `~/.local/bin` is on your `PATH`.
 
 2. Open the port. The service fixes the daemon's UDP port at 47471 so that one firewall rule
@@ -117,18 +127,29 @@ screens.
 
 The daemon runs as a per-user launchd agent that starts at login.
 
-1. [Verify the download](#verifying-a-download), then unpack the tarball and run the installer:
+1. [Verify the download](#verifying-a-download), then unpack the tarball:
 
     ```sh
     tar xzf ligature-<version>-macos-universal.tar.gz
     cd ligature-<version>-macos-universal
+    ```
+
+    and run its installer. From 0.3.0-alpha on:
+
+    ```sh
     ./install.sh --verified
     ```
 
-    `--verified` tells the installer that you have checked the tarball. It installs nothing
-    from a release without it.
+    Up to 0.2.0-alpha, whose installer stops at that option:
 
-    It copies `lpctl` and `lpview` to `~/.local/bin` and the daemon, inside
+    ```sh
+    ./install.sh
+    ```
+
+    `--verified` says that you have checked the tarball. The installer cannot check that for
+    you, since it comes out of the same tarball: without the option it stops and reminds you.
+
+    The installer copies `lpctl` and `lpview` to `~/.local/bin` and the daemon, inside
     `Ligature.app`, to `~/Applications`, writes
     `~/Library/LaunchAgents/org.ligatureprotocol.ligatured.plist` and loads it. The port is
     fixed at 47471 here too; if the macOS firewall is on, allow Ligature when it asks.

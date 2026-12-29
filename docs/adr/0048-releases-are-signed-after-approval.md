@@ -14,7 +14,9 @@ key made for the run when the secret was absent. The APK's keystore followed the
 pattern. Two things have changed since. The project publishes packages that people install,
 so a release signed with a key nobody can check is of no use to them. And a release needs
 trials on real devices before it is published, with the packages that will be published,
-while the workflow could build packages only by publishing them.
+while the workflow could build packages only by publishing them. A second build of the same
+commit gives other files, and a device that already runs a version does not upgrade to it, so
+the trials have to use the files that are published.
 
 ## Decision
 
@@ -22,27 +24,52 @@ while the workflow could build packages only by publishing them.
    the APK's keystore are secrets of the GitHub environment `release`, which has a required
    reviewer. The job that runs in it receives the finished packages, signs them and runs
    nothing that the build jobs compiled. Building needs no key, and publishing needs none.
+   The commit has to be on `main`, and its version not tagged yet.
 2. **A missing key stops the release.** The workflow and `scripts/sign-release.sh` sign with
-   the project's keys or fail, and the checksum file's signature is verified against the key
-   compiled into `lpctl` before anything is published.
+   the project's keys or fail. The checksum file's signature is verified against the key
+   compiled into `lpctl`, and the APK's certificate has to be the one every release has had,
+   which `scripts/sign-apk.sh` names by its SHA-256.
 3. **What is signed is what was built.** Each job reports the checksums of its files, and the
    next job refuses a set of files that differs from them in any way.
-4. **A dry run is a release without the publishing.** Started by hand on `main`, it takes the
-   same jobs, the same approval and the same keys, and leaves the packages on the workflow
-   run. Only a pushed version tag reaches the job that publishes. A dry run is refused for a
-   version that already has a tag, so two different packages never carry a released version.
+4. **A release is built and signed once, before its tag.** The workflow is started by hand on
+   `main`, as a dry run: it builds, waits for the approval, signs, and leaves the six files on
+   its run. The devices are tried with those files. Pushing the version's tag on the same commit
+   publishes them, and builds and signs nothing. `scripts/fetch-signed.sh` finds them by the
+   commit, for the trials and for the publishing job alike, and verifies them. The job refuses a
+   tag that is not on `main` or that moves while it runs, a commit without signed files, and a
+   commit with more than one set of them, since it cannot tell which was tried.
 5. **`lpctl upgrade` passes over a release that does not verify.** It says so, tries the next
    newest that is still newer than the one running, and installs the first that passes every
-   check of ADR 0042 decision 3. It asks only GitHub's hosts, over HTTPS, wherever a redirect
-   leads.
+   check of ADR 0042 decision 3. A release that lacks a file it lists is passed over too, while
+   a network failure ends the upgrade. `--check` and the daily notice name a version only once
+   its checksum file verifies. `lpctl` asks only GitHub's hosts, over HTTPS, and checks the
+   address again at every redirect.
+6. **A download is verified before it is unpacked.** The install guide gives the key and the
+   commands. `install.sh` comes out of the tarball and cannot vouch for it, so in a release it
+   installs nothing until it is told, with `--verified`, that the check was made. `lpctl
+   upgrade` makes the check and passes the option; its versions up to 0.2.0-alpha do not know
+   it, so `install.sh` also accepts `lpctl` as the program that started it.
+
+## Alternatives considered
+
+The tag's run could build, sign and then wait for a second approval while its packages are
+tried. The tag would then be public before the trials, a failed trial would use up the version,
+and GitHub ends a job that has waited 30 days. Publishing the dry run's files needs one approval
+and no tag until the trials have passed.
 
 ## Consequences
 
-Every release and every dry run needs the reviewer once, after the builds have finished. A
-fork has to make its own `release` environment and keys, and put its own public key in
-`lpctl` and `install.sh`, before its workflow signs anything. GitHub creates an environment a
-workflow names when it does not exist, without a reviewer, so the environment is made before
-the workflow that names it is merged. A signed package of an unpublished version can exist
-outside the releases page, on the runs of people who may start one; it is the project's, and
-the version it carries is published or superseded soon after. A release with a damaged
-checksum file no longer blocks upgrades to a good one below it.
+Every dry run needs the reviewer once, after the builds have finished, and a tag needs no
+approval, since it can publish only what was approved. Who may push a version tag is left to the
+repository's tag rules. A release has to be tagged while GitHub still keeps the dry run's files,
+90 days by default. A tag pushed before its dry run has finished publishes nothing, and its
+version cannot be signed afterwards, so the next version is used.
+
+A fork has to make its own `release` environment and keys, and put its own public key in
+`lpctl` and the install guide and its own certificate in `scripts/sign-apk.sh`, before its
+workflow signs anything. GitHub creates an environment a workflow names when it does not exist,
+without a reviewer, so the environment is made before the workflow that names it is merged. A
+signed package of an unpublished version can exist outside the releases page, on a run that
+anyone signed in to GitHub can open. It is the project's, but two dry runs of one version can
+differ, and only the published one is the release. A release with a damaged checksum file no
+longer blocks upgrades to a good one below it.

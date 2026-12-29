@@ -49,6 +49,27 @@ jobs:
           ../packaging/macos-bundle.sh target/debug "$RUNNER_TEMP"
           codesign --verify --strict --verbose "$RUNNER_TEMP/Ligature.app"
 
+  release-scripts:
+    name: Release scripts and installer on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: minisign
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends minisign
+          else
+            brew install minisign
+          fi
+      - name: Their tests, with keys made for the run (#11)
+        run: scripts/test-release.sh
+
   coverage:
     name: Rust coverage, with its floors (LP-163)
     runs-on: ubuntu-latest

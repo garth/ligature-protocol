@@ -1,19 +1,18 @@
-# Builds the installers for every platform, signs them once the owner has
-# approved it, and publishes them as a GitHub release (LP-85, #11). It runs:
-#   - on a version tag, which publishes. The tag comes from scripts/release.sh,
-#     is vX.Y.Z-alpha while the project is alpha, and must match the workspace
-#     version in impl/Cargo.toml.
-#   - by hand on main, as a dry run: the same build, approval and signatures,
-#     with the files left on the run as the artifact ligature-<v>. It makes no
-#     tag and no release.
+# Makes the signed packages of a release, and publishes them (LP-85, #11, ADR
+# 0048). It runs twice for a release:
+#   - by hand on main, as a dry run: it builds the packages for every platform,
+#     signs them once the owner has approved it, and leaves the six files on the
+#     run as the artifact signed-<v>-attempt-<n>. It makes no tag and no release.
+#   - on the version tag, which publishes the files the dry run of that same
+#     commit left. It builds and signs nothing, so what is published is what was
+#     tried. The tag is vX.Y.Z-alpha while the project is alpha, and must match
+#     the workspace version in impl/Cargo.toml.
 #
 # version, linux, macos and android read the repository and have no key. sign
 # runs in the `release` environment, which waits for its reviewer and holds the
-# signing secrets, and it runs nothing the build jobs compiled. publish alone
-# may write to the repository, has no key, and runs only for a pushed tag. Each
-# job checks the files it is given against the checksums the job before it
-# reported. Those outputs are bare hashes, since GitHub drops a job's output when
-# it holds the text of a secret, and a key's alias may be a word in a file name.
+# signing secrets, and it runs nothing the build jobs compiled; it checks the
+# files it is given against the checksums the build jobs reported. publish alone
+# may write to the repository and has no key; it verifies the signature.
 #
 # Assets:
 #   ligature-<v>-linux-x86_64.tar.gz, ligature-<v>-linux-aarch64.tar.gz
@@ -22,12 +21,12 @@
 #   SHA256SUMS, SHA256SUMS.minisig
 #
 # The secrets, all of them required:
-#   MINISIGN_SECRET_KEY        the release key (ADR 0042, LP-139), an unencrypted
-#                              minisign secret key file, base64
+#   MINISIGN_SECRET_KEY        the release key (ADR 0042, LP-139), a minisign
+#                              secret key file without a password, base64
 #   ANDROID_KEYSTORE_BASE64    the APK's keystore, base64
 #   ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD
 name: Release
-run-name: ${{ github.event_name == 'push' && format('Release {0}', github.ref_name) || format('Dry run on {0}', github.ref_name) }}
+run-name: ${{ github.event_name == 'push' && format('Publish {0}', github.ref_name) || format('Dry run on {0}', github.ref_name) }}
 
 on:
   push:
@@ -43,6 +42,7 @@ env:
 jobs:
   version:
     name: The version to build
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -50,26 +50,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: The tag matches the version, or a dry run is on main and ahead of the last release
+          fetch-depth: 0
+      - name: The commit is on main, and its version is new and has its notes
         id: version
         run: |
-          version=$(scripts/version.sh)
-          if [ "$GITHUB_EVENT_NAME" = push ]; then
-            if [ "$GITHUB_REF" != "refs/tags/v$version" ]; then
-              echo "::error::The tag is $GITHUB_REF_NAME but impl/Cargo.toml says $version"
-              exit 1
-            fi
-          else
-            if [ "$GITHUB_REF" != refs/heads/main ]; then
-              echo "::error::A dry run is started on main, not on $GITHUB_REF_NAME"
-              exit 1
-            fi
-            released=$(git ls-remote --tags origin "refs/tags/v$version")
-            if [ -n "$released" ]; then
-              echo "::error::$version is already released: merge the next release's pull request first"
-              exit 1
-            fi
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::A dry run is started on main, not on $GITHUB_REF_NAME"
+            exit 1
           fi
+          version=$(scripts/version.sh)
+          scripts/release-commit.sh "$version" untagged
           scripts/changelog-notes.sh "$version" > /dev/null
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
@@ -77,6 +67,9 @@ jobs:
     name: Linux ${{ matrix.arch }}
     needs: version
     runs-on: ${{ matrix.runner }}
+    env:
+      ARCH: ${{ matrix.arch }}
+      VERSION: ${{ needs.version.outputs.version }}
     outputs:
       x86_64: ${{ steps.sum.outputs.x86_64 }}
       aarch64: ${{ steps.sum.outputs.aarch64 }}
@@ -99,20 +92,24 @@ jobs:
         working-directory: impl
         run: cargo build --release --locked -p ligatured -p lpctl -p lpview
       - name: Package
-        run: packaging/package.sh linux ${{ matrix.arch }} ${{ needs.version.outputs.version }} impl/target/release dist
+        run: packaging/package.sh linux "$ARCH" "$VERSION" impl/target/release dist
       - name: Its checksum, for the sign job
         id: sum
         working-directory: dist
-        run: echo "${{ matrix.arch }}=$(sha256sum -- *.tar.gz | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+        run: |
+          sum=$(sha256sum "ligature-$VERSION-linux-$ARCH.tar.gz")
+          echo "$ARCH=${sum%% *}" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: built-linux-${{ matrix.arch }}
-          path: dist/*.tar.gz
+          path: dist/ligature-${{ needs.version.outputs.version }}-linux-${{ matrix.arch }}.tar.gz
 
   macos:
     name: macOS universal
     needs: version
     runs-on: macos-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     outputs:
       sum: ${{ steps.sum.outputs.sum }}
     steps:
@@ -138,20 +135,24 @@ jobs:
             codesign --sign - --force "target/universal/$b"
           done
       - name: Package
-        run: packaging/package.sh macos universal ${{ needs.version.outputs.version }} impl/target/universal dist
+        run: packaging/package.sh macos universal "$VERSION" impl/target/universal dist
       - name: Its checksum, for the sign job
         id: sum
         working-directory: dist
-        run: echo "sum=$(shasum -a 256 -- *.tar.gz | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+        run: |
+          sum=$(shasum -a 256 "ligature-$VERSION-macos-universal.tar.gz")
+          echo "sum=${sum%% *}" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: built-macos-universal
-          path: dist/*.tar.gz
+          path: dist/ligature-${{ needs.version.outputs.version }}-macos-universal.tar.gz
 
   android:
     name: Android APK, unsigned
     needs: version
     runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     outputs:
       sum: ${{ steps.sum.outputs.sum }}
     defaults:
@@ -185,29 +186,32 @@ jobs:
           ./gradlew assembleRelease --no-daemon
           mkdir -p dist
           cp app/build/outputs/apk/release/app-release-unsigned.apk \
-            "dist/ligature-${{ needs.version.outputs.version }}-android-unsigned.apk"
+            "dist/ligature-$VERSION-android-unsigned.apk"
       - name: Its checksum, for the sign job
         id: sum
         working-directory: impl/android/dist
-        run: echo "sum=$(sha256sum -- *.apk | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+        run: |
+          sum=$(sha256sum "ligature-$VERSION-android-unsigned.apk")
+          echo "sum=${sum%% *}" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: built-android
-          path: impl/android/dist/*.apk
+          path: impl/android/dist/ligature-${{ needs.version.outputs.version }}-android-unsigned.apk
 
   sign:
     name: Sign, once approved
     needs: [version, linux, macos, android]
     runs-on: ubuntu-latest
     environment: release
-    outputs:
-      sum: ${{ steps.sum.outputs.sum }}
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: The commit is still on main, and nobody has tagged the version
+        run: scripts/release-commit.sh "$VERSION" untagged
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: built-*
@@ -215,12 +219,17 @@ jobs:
           path: release
       - name: The files are the ones the build jobs made
         env:
-          BUILT: |
-            ${{ needs.linux.outputs.x86_64 }}  ligature-${{ needs.version.outputs.version }}-linux-x86_64.tar.gz
-            ${{ needs.linux.outputs.aarch64 }}  ligature-${{ needs.version.outputs.version }}-linux-aarch64.tar.gz
-            ${{ needs.macos.outputs.sum }}  ligature-${{ needs.version.outputs.version }}-macos-universal.tar.gz
-            ${{ needs.android.outputs.sum }}  ligature-${{ needs.version.outputs.version }}-android-unsigned.apk
-        run: scripts/check-files.sh release <<< "$BUILT"
+          LINUX_X86_64: ${{ needs.linux.outputs.x86_64 }}
+          LINUX_AARCH64: ${{ needs.linux.outputs.aarch64 }}
+          MACOS: ${{ needs.macos.outputs.sum }}
+          ANDROID: ${{ needs.android.outputs.sum }}
+        run: |
+          printf '%s  %s\n' \
+            "$LINUX_X86_64" "ligature-$VERSION-linux-x86_64.tar.gz" \
+            "$LINUX_AARCH64" "ligature-$VERSION-linux-aarch64.tar.gz" \
+            "$MACOS" "ligature-$VERSION-macos-universal.tar.gz" \
+            "$ANDROID" "ligature-$VERSION-android-unsigned.apk" \
+            | scripts/check-files.sh release
       - name: minisign, pinned by its checksum
         run: |
           curl -sfL -o "$RUNNER_TEMP/minisign.tar.gz" \
@@ -253,67 +262,61 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          trap 'rm -f "$RUNNER_TEMP/release.jks"' EXIT
-          base64 -d <<< "$ANDROID_KEYSTORE_BASE64" > "$RUNNER_TEMP/release.jks"
-          apksigner=$(printf '%s\n' "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n 1)
           apk=release/ligature-$VERSION-android
-          # Signature scheme v2 alone, as Gradle signed the earlier releases.
-          "$apksigner" sign --ks "$RUNNER_TEMP/release.jks" --ks-key-alias "$ANDROID_KEY_ALIAS" \
-            --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD \
-            --v3-signing-enabled false --v4-signing-enabled false \
-            --out "$apk.apk" "$apk-unsigned.apk"
+          scripts/sign-apk.sh "$apk-unsigned.apk" "$apk.apk"
           rm "$apk-unsigned.apk"
-          "$apksigner" verify --print-certs "$apk.apk"
       - name: Checksums, signed with the release key
         env:
           MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
         run: |
-          trap 'rm -f "$RUNNER_TEMP/release.key"' EXIT
-          base64 -d <<< "$MINISIGN_SECRET_KEY" > "$RUNNER_TEMP/release.key"
-          scripts/sign-release.sh release "$VERSION" "$RUNNER_TEMP/release.key"
-      - name: One checksum over all six files and their names, for the publish job
-        id: sum
-        working-directory: release
-        run: echo "sum=$(sha256sum -- * | sha256sum | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+          umask 077
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          base64 -d <<< "$MINISIGN_SECRET_KEY" > "$key"
+          scripts/sign-release.sh release "$VERSION" "$key"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ligature-${{ needs.version.outputs.version }}
+          name: signed-${{ needs.version.outputs.version }}-attempt-${{ github.run_attempt }}
           path: release/*
 
   publish:
     name: GitHub release
-    needs: [version, sign]
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: ligature-${{ needs.version.outputs.version }}
-          path: release
-      - name: The files are the ones the sign job signed
-        env:
-          SIGNED: ${{ needs.sign.outputs.sum }}
-        working-directory: release
+          fetch-depth: 0
+      - name: The tag is the version's, on a commit of main
+        id: version
         run: |
-          sha256sum -- *
-          if [ "$(sha256sum -- * | sha256sum | cut -d ' ' -f 1)" != "$SIGNED" ]; then
-            echo "::error::These are not the files the sign job signed"
+          version=$(scripts/version.sh)
+          if [ "$GITHUB_REF" != "refs/tags/v$version" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME but impl/Cargo.toml says $version"
             exit 1
           fi
-      - name: Publish
+          scripts/release-commit.sh "$version" tagged
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: minisign, to verify with
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends minisign
+      - name: The packages that were signed for this commit
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.version.outputs.version }}
+        run: scripts/fetch-signed.sh release
+      - name: Publish them, if the tag has not moved
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           case $VERSION in
             0.*|*-*) prerelease=true ;;
             *) prerelease=false ;;
           esac
           scripts/changelog-notes.sh "$VERSION" > "$RUNNER_TEMP/notes.md"
+          scripts/release-commit.sh "$VERSION" tagged
           gh release create "v$VERSION" release/* --verify-tag --prerelease="$prerelease" \
             --title "Ligature Protocol v$VERSION" --notes-file "$RUNNER_TEMP/notes.md"

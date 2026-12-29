@@ -9,11 +9,11 @@
 # the Android app take theirs from it), refreshes Cargo.lock, moves the
 # Unreleased section of CHANGELOG.md under the version with today's date,
 # and commits as "Release vX.Y.Z-alpha". It never pushes or tags: the commit
-# goes to main through a pull request, and once that is merged the tag
-# vX.Y.Z-alpha is made on main's commit and pushed (the script prints the
-# commands). The tag starts the release workflow, which builds the installers
-# for every platform and publishes the GitHub release, marked a pre-release,
-# with the changelog section as its notes.
+# goes to main through a pull request, and once that is merged a dry run of the
+# release workflow builds and signs the packages. When they have been tried, the
+# tag vX.Y.Z-alpha is made on that same commit and pushed (the script prints the
+# commands), and the workflow publishes those packages as a GitHub release,
+# marked a pre-release, with the changelog section as its notes.
 #
 # Needs a clean working tree and a non-empty Unreleased section.
 set -euo pipefail
@@ -58,10 +58,13 @@ git commit -q -m "Release v$version"
 cat <<EOT
 committed the release of v$version on $(git branch --show-current). Next:
   git push -u origin $(git branch --show-current)    # then open a pull request against main
-once the pull request is merged, a dry run makes the signed packages to try, without
-publishing them; approve it on its page:
+once the pull request is merged, a dry run builds and signs the packages; approve it on
+its page:
   gh workflow run release.yml --ref main
-then tag main's commit, push the tag to publish, and approve that run too:
-  git fetch origin && git tag -a v$version -m "Ligature Protocol v$version" origin/main
+fetch them from a checkout of main's commit, note the commit it prints and try them:
+  git fetch origin && git switch --detach origin/main
+  scripts/fetch-signed.sh ../ligature-v$version
+then tag that commit and push the tag, which publishes the same files:
+  git tag -a v$version -m "Ligature Protocol v$version" COMMIT
   git push origin v$version
 EOT

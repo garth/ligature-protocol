@@ -64,9 +64,10 @@ release workflow publishes the section as the release notes with the installers.
   The software itself still contacts nothing beyond `lpctl`'s daily release check.
 - A release is signed only after its run is approved, and a run without the project's keys
   stops instead of signing with others. A dry run started by hand on `main` builds and signs
-  the packages, and the version's tag publishes those same files (ADR 0048, #11).
-- `./install.sh` in a release asks for `--verified`, once the tarball has been checked as the
-  install guide shows, and installs nothing without it. `lpctl upgrade` and installs from a
+  the packages, and the version's tag, whose message carries their checksum, publishes those same
+  files (ADR 0048, #11).
+- `./install.sh` in a release asks for `--verified`, once you have checked the tarball as the
+  install guide shows, and otherwise stops with a reminder. `lpctl upgrade` and installs from a
   checkout work as before (#11).
 
 ### Fixed

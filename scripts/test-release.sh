@@ -156,6 +156,49 @@ echo signed-1.2.3-alpha-attempt-1 | tee "$STAND_IN/7" > "$STAND_IN/8"
 printf '7\n8\n' > "$STAND_IN/runs"
 refuses "two runs" "8 signed-1.2.3-alpha-attempt-1" fetch
 
+echo "# check-tag.sh, on the tag that fetch-signed.sh says to make"
+echo signed-1.2.3-alpha-attempt-2 > "$STAND_IN/7"
+echo 7 > "$STAND_IN/runs"
+passes "the signed set again" fetch
+command=$(sed -n 's/^  \(git tag -a \)/\1/p' "$work/out")
+sum=$(sums < "$work/fetched/SHA256SUMS")
+sum=${sum%% *}
+git tag -d v1.2.3-alpha > /dev/null
+eval "$command"
+check_tag() { scripts/check-tag.sh 1.2.3-alpha "${1:-$work/fetched}" "${2:-origin}"; }
+# retag MESSAGE...: the version's tag again, each argument a paragraph.
+retag() {
+    local paragraphs=()
+    for m in "$@"; do paragraphs+=(-m "$m"); done
+    git tag -f -a v1.2.3-alpha "${paragraphs[@]}" > /dev/null
+    git push -qf origin v1.2.3-alpha
+}
+passes "the command's tag, before it is pushed" check_tag "$work/fetched" .
+refuses "while origin has the tag of another commit" "not on $(git rev-parse HEAD)" check_tag
+git push -qf origin v1.2.3-alpha
+git tag -f v1.2.3-alpha HEAD > /dev/null
+passes "the pushed tag, though the checkout kept only its commit" check_tag
+# The set that was tried has gone, and another one of the same commit is left.
+cp -R "$work/fetched" "$work/another"
+echo >> "$work/another/SHA256SUMS"
+refuses "another signed set of the commit" "is for the files with $sum" check_tag "$work/another"
+git push -qf origin v1.2.3-alpha
+refuses "a tag without a message" "is not an annotated tag" check_tag
+retag "Ligature Protocol v1.2.3-alpha"
+refuses "a message without the checksum" "needs one line" check_tag
+retag "one" "SHA256SUMS: $sum" "SHA256SUMS: $sum"
+refuses "the checksum twice" "needs one line" check_tag
+retag "one" "SHA256SUMS: $sum
+SHA256SUMS: none"
+refuses "a second line of another shape" "needs one line" check_tag
+retag "one" "SHA256SUMS: ${sum%?}"
+refuses "a checksum cut short" "needs one line" check_tag
+retag "one" "SHA256SUMS: $sum and more"
+refuses "a line with more on it" "needs one line" check_tag
+git tag -d v1.2.3-alpha > /dev/null
+git push -q origin :v1.2.3-alpha
+refuses "no tag at all" "there is no tag" check_tag
+
 echo "# sign-apk.sh"
 export ANDROID_HOME=$work/sdk ANDROID_KEYSTORE_PASSWORD=p ANDROID_KEY_ALIAS=1 ANDROID_KEY_PASSWORD=p
 ANDROID_KEYSTORE_BASE64=$(echo keystore | base64)
@@ -209,8 +252,8 @@ for b in ligatured lpctl lpview; do
 done
 installed() { "$@" && [ -x "$LIGATURE_BIN_DIR/lpctl" ] && rm -r "$LIGATURE_BIN_DIR"; }
 cd "$package"
-refuses "a release that nobody checked" "has not been checked" ./install.sh
-refuses "nor with its directory named" "has not been checked" ./install.sh . --no-start
+refuses "a release that nobody checked" "--verified was not given" ./install.sh
+refuses "nor with its directory named" "--verified was not given" ./install.sh . --no-start
 [ ! -e "$LIGATURE_BIN_DIR" ]
 passes "a release checked before it was unpacked" installed ./install.sh --verified
 passes "a build from a checkout" installed "$root/packaging/install.sh" "$work/build"

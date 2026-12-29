@@ -5,10 +5,12 @@
 #   scripts/fetch-signed.sh DIR [PUBLIC_KEY]
 #
 # They are what the release workflow's dry run on main left for this commit.
-# The devices are tried with them, and the tag's run publishes them, both
-# through this script, so the two are the same files. When a commit has more
-# than one signed set the script names them and stops: delete the artifact of
-# each that was not tried, on its run's page, and the one left is the release.
+# The devices are tried with them, and the tag's run fetches them again to
+# publish them. The script ends with the command that makes the tag: its message
+# carries the SHA-256 of SHA256SUMS, and check-tag.sh publishes only the files
+# that match it. When a commit has more than one signed set the script names
+# them and stops: delete the artifact of each that was not tried, on its run's
+# page.
 # DIR is made here. PUBLIC_KEY is for tests. Needs gh, and minisign or rsign.
 set -eu
 
@@ -48,4 +50,13 @@ name=${sets#* }
 name=${name%?}
 gh run download "$run" -n "$name" -D "$dir"
 "$scripts/verify-release.sh" "$dir" "$version" ${2:+"$2"}
-echo "commit $commit, run $run, artifact $name"
+if command -v sha256sum >/dev/null 2>&1; then
+    sum=$(sha256sum < "$dir/SHA256SUMS")
+else
+    sum=$(shasum -a 256 < "$dir/SHA256SUMS")
+fi
+cat <<EOT
+commit $commit, run $run, artifact $name
+Keep this command. It tags these files, once they have been tried:
+  git tag -a v$version $commit -m "Ligature Protocol v$version" -m "SHA256SUMS: ${sum%% *}"
+EOT

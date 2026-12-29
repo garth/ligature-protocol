@@ -4,8 +4,8 @@
 #     signs them once the owner has approved it, and leaves the six files on the
 #     run as the artifact signed-<v>-attempt-<n>. It makes no tag and no release.
 #   - on the version tag, which publishes the files the dry run of that same
-#     commit left. It builds and signs nothing, so what is published is what was
-#     tried. The tag is vX.Y.Z-alpha while the project is alpha, and must match
+#     commit left, if they are the ones whose checksum the tag's message carries.
+#     It builds and signs nothing, so what is published is what was tried. The tag is vX.Y.Z-alpha while the project is alpha, and must match
 #     the workspace version in impl/Cargo.toml.
 #
 # version, linux, macos and android read the repository and have no key. sign
@@ -307,7 +307,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: scripts/fetch-signed.sh release
-      - name: Publish them, if the tag has not moved
+      - name: Publish them, if the tag is for these files and has not moved
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
@@ -318,5 +318,6 @@ jobs:
           esac
           scripts/changelog-notes.sh "$VERSION" > "$RUNNER_TEMP/notes.md"
           scripts/release-commit.sh "$VERSION" tagged
+          scripts/check-tag.sh "$VERSION" release
           gh release create "v$VERSION" release/* --verify-tag --prerelease="$prerelease" \
             --title "Ligature Protocol v$VERSION" --notes-file "$RUNNER_TEMP/notes.md"

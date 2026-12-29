@@ -35,9 +35,13 @@ the trials have to use the files that are published.
    `main`, as a dry run: it builds, waits for the approval, signs, and leaves the six files on
    its run. The devices are tried with those files. Pushing the version's tag on the same commit
    publishes them, and builds and signs nothing. `scripts/fetch-signed.sh` finds them by the
-   commit, for the trials and for the publishing job alike, and verifies them. The job refuses a
-   tag that is not on `main` or that moves while it runs, a commit without signed files, and a
-   commit with more than one set of them, since it cannot tell which was tried.
+   commit, for the trials and for the publishing job alike, and verifies them. A commit can be
+   signed more than once, so the tag also names the files: it is annotated, and one line of its
+   message, `SHA256SUMS:` and 64 hexadecimal digits, is the SHA-256 of the checksum file that
+   was tried. `fetch-signed.sh` prints the command that makes the tag, and
+   `scripts/check-tag.sh` compares it with the files before they are published. The job refuses a
+   tag that is not on `main`, that moves while it runs or that is not for the files it found, a
+   commit without signed files, and a commit with more than one set of them.
 5. **`lpctl upgrade` passes over a release that does not verify.** It says so, tries the next
    newest that is still newer than the one running, and installs the first that passes every
    check of ADR 0042 decision 3. A release that lacks a file it lists is passed over too, while
@@ -45,10 +49,11 @@ the trials have to use the files that are published.
    its checksum file verifies. `lpctl` asks only GitHub's hosts, over HTTPS, and checks the
    address again at every redirect.
 6. **A download is verified before it is unpacked.** The install guide gives the key and the
-   commands. `install.sh` comes out of the tarball and cannot vouch for it, so in a release it
-   installs nothing until it is told, with `--verified`, that the check was made. `lpctl
-   upgrade` makes the check and passes the option; its versions up to 0.2.0-alpha do not know
-   it, so `install.sh` also accepts `lpctl` as the program that started it.
+   commands. `install.sh` comes out of the tarball and cannot vouch for it: a changed tarball
+   would bring its own. In a release it therefore only reminds, and stops until it is told, with
+   `--verified`, that the check was made. `lpctl upgrade` makes the check and passes the option;
+   its versions up to 0.2.0-alpha do not know it, so `install.sh` leaves the reminder out when
+   the program that started it is called `lpctl`, whichever program that is.
 
 ## Alternatives considered
 
@@ -73,3 +78,8 @@ signed package of an unpublished version can exist outside the releases page, on
 anyone signed in to GitHub can open. It is the project's, but two dry runs of one version can
 differ, and only the published one is the release. A release with a damaged checksum file no
 longer blocks upgrades to a good one below it.
+
+The daily notice stays silent about a release that does not verify, and only `lpctl upgrade`
+names one. A release signed with a new key does not verify in the versions that know the old one,
+so they would not announce it. How their users are told is to be decided before the release key
+is ever changed.

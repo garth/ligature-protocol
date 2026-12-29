@@ -137,24 +137,61 @@ fn host_and_port(scheme: &str, authority: &Authority) -> Option<(String, u16)> {
 }
 
 /// Where a redirect from `from` to `location` leads, which may be relative
-/// (RFC 3986, section 5.2; `..` is left for the server to resolve).
+/// (RFC 3986, section 5.2). The fragment is left out, since it is never sent.
 fn redirect_target(from: &Uri, location: &str) -> String {
     let scheme = from.scheme_str().unwrap_or_default();
     let authority = from.authority().map_or("", Authority::as_str);
-    let path = from.path();
-    let before = |end: &[char]| location.split(end).next().unwrap_or_default();
-    if before(&['/', '?', '#']).contains(':') {
-        location.to_owned()
-    } else if location.starts_with("//") {
-        format!("{scheme}:{location}")
-    } else if location.starts_with('/') {
-        format!("{scheme}://{authority}{location}")
-    } else if location.starts_with('?') {
-        format!("{scheme}://{authority}{path}{location}")
+    let location = location.split('#').next().unwrap_or_default();
+    let (reference, mut query) = match location.split_once('?') {
+        Some((reference, query)) => (reference, Some(query)),
+        None => (location, None),
+    };
+    let first_segment = reference.split('/').next().unwrap_or_default();
+    let target = if first_segment.contains(':') {
+        reference.to_owned()
+    } else if reference.starts_with("//") {
+        format!("{scheme}:{reference}")
+    } else if reference.starts_with('/') {
+        format!("{scheme}://{authority}{reference}")
+    } else if reference.is_empty() {
+        query = query.or(from.query());
+        format!("{scheme}://{authority}{}", from.path())
     } else {
+        let path = from.path();
         let directory = &path[..=path.rfind('/').unwrap_or_default()];
-        format!("{scheme}://{authority}{directory}{location}")
+        format!("{scheme}://{authority}{directory}{reference}")
+    };
+    let host = target.find("://").map_or(target.len(), |at| at + 3);
+    let path = target[host..]
+        .find('/')
+        .map_or(target.len(), |at| host + at);
+    let mut resolved = target[..path].to_owned() + &without_dot_segments(&target[path..]);
+    if let Some(query) = query {
+        resolved.push('?');
+        resolved.push_str(query);
     }
+    resolved
+}
+
+/// `path` with its `.` and `..` segments resolved (RFC 3986, section 5.2.4).
+fn without_dot_segments(path: &str) -> String {
+    let mut kept = Vec::new();
+    let mut segments = path.split('/').peekable();
+    while let Some(segment) = segments.next() {
+        match segment {
+            "." | ".." => {
+                // The first is the empty one before the leading slash.
+                if segment == ".." && kept.len() > 1 {
+                    kept.pop();
+                }
+                if segments.peek().is_none() {
+                    kept.push("");
+                }
+            }
+            _ => kept.push(segment),
+        }
+    }
+    kept.join("/")
 }
 
 impl Default for Source {
@@ -554,7 +591,8 @@ impl<'a> Client<'a> {
         for _ in 0..=MAX_REDIRECTS {
             let failed = |e: &dyn std::fmt::Display| Error::Transport(format!("{url}: {e}"));
             let requested = |e: ureq::Error| match e {
-                ureq::Error::StatusCode(408 | 429) => Fault::Other(failed(&e)),
+                // GitHub answers 403 as well as 429 when it limits the rate.
+                ureq::Error::StatusCode(403 | 408 | 429) => Fault::Other(failed(&e)),
                 ureq::Error::StatusCode(400..=499) | ureq::Error::BodyExceedsLimit(_) => {
                     Fault::Release(failed(&e))
                 }
@@ -718,7 +756,9 @@ fn spawn_refresh(data_dir: &Path) {
 
 /// `lpctl refresh-update-cache`: finds the newest release `upgrader` could
 /// move to, as `lpctl upgrade --check` does, and writes the check file. A
-/// release that does not verify is not written, so it is never announced.
+/// release that does not verify is not written, so it is never announced. That
+/// includes one signed with a new release key: how a device hears of it has to be
+/// decided before the key is changed (ADR 0048).
 ///
 /// # Errors
 ///
@@ -1000,6 +1040,60 @@ mod tests {
         }
         let bare: Uri = "https://github.com".parse().unwrap();
         assert_eq!(redirect_target(&bare, "x"), "https://github.com/x");
+        assert_eq!(redirect_target(&bare, "../x"), "https://github.com/x");
+        assert_eq!(redirect_target(&bare, "https://z"), "https://z");
+    }
+
+    /// The examples of RFC 3986, sections 5.4.1 and 5.4.2, without the
+    /// fragments, which are never sent.
+    #[test]
+    fn a_redirect_resolves_as_the_rfc_shows() {
+        let from: Uri = "http://a/b/c/d;p?q".parse().unwrap();
+        for (location, target) in [
+            ("g:h", "g:h"),
+            ("g", "http://a/b/c/g"),
+            ("./g", "http://a/b/c/g"),
+            ("g/", "http://a/b/c/g/"),
+            ("/g", "http://a/g"),
+            ("//g", "http://g"),
+            ("?y", "http://a/b/c/d;p?y"),
+            ("g?y", "http://a/b/c/g?y"),
+            ("#s", "http://a/b/c/d;p?q"),
+            ("g#s", "http://a/b/c/g"),
+            ("g?y#s", "http://a/b/c/g?y"),
+            (";x", "http://a/b/c/;x"),
+            ("g;x", "http://a/b/c/g;x"),
+            ("g;x?y#s", "http://a/b/c/g;x?y"),
+            ("", "http://a/b/c/d;p?q"),
+            (".", "http://a/b/c/"),
+            ("./", "http://a/b/c/"),
+            ("..", "http://a/b/"),
+            ("../", "http://a/b/"),
+            ("../g", "http://a/b/g"),
+            ("../..", "http://a/"),
+            ("../../", "http://a/"),
+            ("../../g", "http://a/g"),
+            ("../../../g", "http://a/g"),
+            ("../../../../g", "http://a/g"),
+            ("/./g", "http://a/g"),
+            ("/../g", "http://a/g"),
+            ("g.", "http://a/b/c/g."),
+            (".g", "http://a/b/c/.g"),
+            ("g..", "http://a/b/c/g.."),
+            ("..g", "http://a/b/c/..g"),
+            ("./../g", "http://a/b/g"),
+            ("./g/.", "http://a/b/c/g/"),
+            ("g/./h", "http://a/b/c/g/h"),
+            ("g/../h", "http://a/b/c/h"),
+            ("g;x=1/./y", "http://a/b/c/g;x=1/y"),
+            ("g;x=1/../y", "http://a/b/c/y"),
+            ("g?y/./x", "http://a/b/c/g?y/./x"),
+            ("g?y/../x", "http://a/b/c/g?y/../x"),
+            ("g#s/../x", "http://a/b/c/g"),
+            ("https://z/a/../b", "https://z/b"),
+        ] {
+            assert_eq!(redirect_target(&from, location), target, "{location}");
+        }
     }
 
     #[test]
@@ -1016,7 +1110,6 @@ mod tests {
                 ("/loop".to_owned(), to(&format!("{base}/loop"))),
                 ("/a/relative".to_owned(), to("../file")),
                 ("/a/root".to_owned(), to("/file")),
-                ("/a/../file".to_owned(), Reply::Body(b"up".to_vec())),
                 ("/elsewhere".to_owned(), to("//example.org/file")),
             ]),
         );
@@ -1032,7 +1125,7 @@ mod tests {
         };
         assert_eq!(get("/near").unwrap(), b"here");
         assert_eq!(get("/a/root").unwrap(), b"here");
-        assert_eq!(get("/a/relative").unwrap(), b"up");
+        assert_eq!(get("/a/relative").unwrap(), b"here");
         let refused = get("/elsewhere").unwrap_err().to_string();
         assert!(refused.contains("http://example.org/file"), "{refused}");
         let refused = get("/far").unwrap_err().to_string();
@@ -1486,10 +1579,11 @@ mod tests {
                 Reply::Status(404),
                 Reply::Status(410),
                 elsewhere.clone(),
+                Reply::Status(403),
                 Reply::Status(429),
                 Reply::Status(503),
             ] {
-                let stops = matches!(reply, Reply::Status(429 | 503));
+                let stops = matches!(reply, Reply::Status(403 | 429 | 503));
                 let releases = [
                     Fake {
                         version: "0.9.0",

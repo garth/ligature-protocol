@@ -2,9 +2,9 @@
 # Installs ligatured, lpctl and lpview for the current user and runs the daemon as a
 # service: a systemd user unit on Linux, a launchd agent on macOS (LP-85).
 #
-#   ./install.sh [SOURCE_DIR] [--no-start]
+#   ./install.sh [SOURCE_DIR] [--no-start] [--verified]
 #
-# SOURCE_DIR holds the two binaries; it defaults to this script's directory,
+# SOURCE_DIR holds the binaries; it defaults to this script's directory,
 # which is the case in a release tarball. From a checkout, point it at
 # impl/target/release after `cargo build --release -p ligatured -p lpctl -p lpview`.
 # lpview, the screen viewer, is installed when it is there.
@@ -22,16 +22,26 @@
 # directory is moved to the platform location before the service starts:
 #   Linux: mv data ~/.local/share/ligature
 #   macOS: mv data "$HOME/Library/Application Support/ligature"
+#
+# --verified says that you checked the release this script came in before you
+# unpacked it, as the install guide shows. The script checks nothing itself and
+# cannot: a changed tarball would bring its own install.sh. Without the option
+# it stops with a reminder when it would install a release's own directory. The
+# reminder is left out when the program that started the script is called lpctl,
+# whichever program that is, since `lpctl upgrade` checks the tarball before it
+# unpacks it and up to 0.2.0-alpha runs this script without the option (#11).
 set -eu
 
-here=$(cd "$(dirname "$0")" && pwd)
+here=$(cd "$(dirname "$0")" && pwd -P)
 source_dir=$here
 start=yes
+verified=
 for arg in "$@"; do
     case $arg in
         --no-start) start=no ;;
-        --help|-h) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-        *) source_dir=$(cd "$arg" && pwd) ;;
+        --verified) verified=yes ;;
+        --help|-h) sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) source_dir=$(cd "$arg" && pwd -P) ;;
     esac
 done
 
@@ -44,6 +54,17 @@ esac
 for b in $required; do
     [ -x "$source_dir/$b" ] || { echo "install.sh: $source_dir/$b not found" >&2; exit 1; }
 done
+
+parent=$(ps -o comm= -p "$PPID" 2>/dev/null || cat "/proc/$PPID/comm" 2>/dev/null || true)
+if [ "$source_dir" = "$here" ] && [ -z "$verified" ] && [ "${parent##*/}" != lpctl ]; then
+    cat >&2 <<EOT
+install.sh: nothing was installed, since --verified was not given.
+Check the tarball against the project's release key before you unpack it, as in
+  https://ligatureprotocol.org/guide/install.html#verifying-a-download
+then unpack it and run: ./install.sh --verified
+EOT
+    exit 1
+fi
 
 # The unit files: beside this script in a tarball, under the crate in a checkout.
 unit_dir=$here

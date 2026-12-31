@@ -11,7 +11,9 @@ dial in.
 
 ## Install
 
-From a release tarball, `./install.sh` does all of this. From a checkout:
+From a release tarball that you have
+[verified](../../../../docs/guide/install.md#verifying-a-download), `./install.sh --verified` does
+all of this. From a checkout:
 
 ```sh
 cd impl

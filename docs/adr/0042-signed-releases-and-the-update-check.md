@@ -2,6 +2,9 @@
 
 **Status:** Accepted
 **Date:** 2026-10-24
+**Superseded in part:** where the CI copy of the release key lives, and what happens without
+it (decision 1), by [ADR 0048](0048-releases-are-signed-after-approval.md), which also has
+`lpctl upgrade` pass over a release that does not verify
 
 ## Context
 

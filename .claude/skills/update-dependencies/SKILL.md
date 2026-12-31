@@ -17,17 +17,18 @@ versions are pinned by `Cargo.lock` and "bumps are deliberate commits of their o
 | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Crate ranges, grouped with a reason per group                    | `impl/Cargo.toml` `[workspace.dependencies]` (crates use `workspace = true`)                                                                                                   |
 | Resolved crate versions                                          | `impl/Cargo.lock`, committed                                                                                                                                                   |
-| Minimum Rust                                                     | `impl/Cargo.toml` `[workspace.package] rust-version` (1.89); CI uses `dtolnay/rust-toolchain@stable`                                                                           |
+| Minimum Rust                                                     | `impl/Cargo.toml` `[workspace.package] rust-version` (1.89); CI uses `dtolnay/rust-toolchain` with `toolchain: stable`                                                         |
 | Rust and JDK on the primary machine and for Gradle               | `impl/android/mise.toml` (`rust = "stable"`, `java = "21"`); `cargo` is `mise exec rust@stable -- cargo`                                                                       |
 | Licence and advisory policy                                      | `impl/deny.toml` (allow list, `yanked = "deny"`, advisory ignores with a reason)                                                                                               |
 | Android Gradle plugin, Kotlin, Compose BOM, AndroidX, JNA, ZXing | `impl/android/gradle/libs.versions.toml`                                                                                                                                       |
 | Gradle                                                           | `impl/android/gradle/wrapper/gradle-wrapper.properties`                                                                                                                        |
 | NDK                                                              | `impl/android/app/build.gradle.kts` `ndkVersion` (CI installs that version)                                                                                                    |
 | `compileSdk`, `minSdk` (29), `targetSdk`                         | `impl/android/app/build.gradle.kts`                                                                                                                                            |
-| GitHub Actions                                                   | `.github/workflows/ci.yml`, `release.yml` (`uses:` majors)                                                                                                                     |
+| GitHub Actions                                                   | `.github/workflows/*.yml`: each `uses:` names a commit, with its version in a comment                                                                                          |
 | CI tooling from npm                                              | `ci.yml`: `ajv-cli@5.0.0`, `ajv-formats@3.0.1`; the markdownlint action's major, whose bundled `markdownlint-cli2` version the local `npx` pin (CLAUDE.md, the skills) follows |
-| The documentation site                                           | `site/build.sh` (mdBook and lychee, pinned by version and checksum), `site/mermaid.js` (Mermaid, pinned on the CDN); the Pages actions' majors in `pages.yml`                  |
-| cargo-ndk                                                        | `cargo install cargo-ndk@X.Y.Z --locked` in both workflows                                                                                                                     |
+| The documentation site                                           | `site/build.sh` (mdBook and lychee, pinned by version and checksum), `site/mermaid.js` (Mermaid, pinned on the CDN); the Pages actions in `pages.yml`                          |
+| cargo-ndk                                                        | `cargo install cargo-ndk@X.Y.Z --locked` in `ci.yml` and `release.yml`                                                                                                         |
+| minisign, for the release's signature                            | `release.yml`, by version and checksum; check a new archive's own `.minisig` first                                                                                             |
 | The project's own version                                        | `impl/Cargo.toml` `[workspace.package] version`, moved only by `scripts/release.sh`                                                                                            |
 
 ## Phase 1: crates within their ranges
@@ -103,6 +104,12 @@ grep using`); the runners deprecate Node majors, and a warning in a run's annota
 which actions lag. Read the breaking notes of each major in between (artifact actions
 changed path semantics at v5 and hash checking at v8). Bump `ajv-cli` and `ajv-formats` in
 `ci.yml` and the markdownlint action together with the local `npx` versions in CLAUDE.md.
+
+An action moves by its commit and the version comment beside it together. The commit of a
+release is `gh api repos/<owner>/<repo>/commits/vX.Y.Z --jq .sha`. `dtolnay/rust-toolchain`
+has no releases: its README asks for a commit in the history of `master`, and such a commit
+needs the `toolchain` input.
+
 The runner labels (`ubuntu-latest`, `ubuntu-24.04-arm`, `macos-latest`) migrate on
 GitHub's schedule; a run's annotations announce it.
 

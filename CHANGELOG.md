@@ -62,8 +62,20 @@ release workflow publishes the section as the release notes with the installers.
   failure by its key (LP-199).
 - The documentation site at ligatureprotocol.org counts page views with Plausible (LP-204).
   The software itself still contacts nothing beyond `lpctl`'s daily release check.
+- A release is signed only after its run is approved, and a run without the project's keys
+  stops instead of signing with others. A dry run started by hand on `main` builds and signs
+  the packages, and the version's tag, whose message carries their checksum, publishes those same
+  files (ADR 0048, #11).
+- `./install.sh` in a release asks for `--verified`, once you have checked the tarball as the
+  install guide shows, and otherwise stops with a reminder. `lpctl upgrade` and installs from a
+  checkout work as before (#11).
 
 ### Fixed
+
+- `lpctl upgrade` passes over a release that does not verify or lacks a file it lists, says so,
+  and installs the next newest one that does, if it is newer than the version running.
+  `lpctl upgrade --check` and the daily notice name only a release whose checksum file
+  verifies (#11).
 
 - A device whose screen, camera, input, notifications or files offer changes tells its
   peers in one step. It used to withdraw the old offer before it sent the new one, and a
@@ -88,6 +100,9 @@ release workflow publishes the section as the release notes with the installers.
 
 ### Security
 
+- `lpctl upgrade` and the daily check fetch over HTTPS from GitHub's hosts alone, and refuse a
+  redirect to any other (#11).
+- The install guide verifies a download before it is unpacked (#11).
 - On Linux the daemon uses zbus 6.9.0, which no longer stops reading the session bus when a
   message carries a header field it does not know (RUSTSEC-2026-0724). Before, any program
   on the session bus could stop the Linux machine's notifications from reaching the other

@@ -190,7 +190,9 @@ an always-on peer on a device they own; what the platform would allow is recorde
 
 Each [release](https://github.com/garth/ligature-protocol/releases) carries a tarball for
 Linux (x86_64 and aarch64) and macOS (universal) and an APK for Android. On a
-desktop, unpack the tarball and run `./install.sh`: it puts `lpctl` and `lpview` in `~/.local/bin`
+desktop, verify the tarball ([how](docs/guide/install.md#verifying-a-download)), unpack it and run
+`./install.sh --verified` (`./install.sh` alone up to 0.2.0-alpha, which does not know the
+option): it puts `lpctl` and `lpview` in `~/.local/bin`
 and the daemon there too on Linux or in `~/Applications/Ligature.app` on macOS, and runs
 the daemon as a user service that starts at login, a systemd user unit on Linux and a
 launchd agent on macOS (`./uninstall.sh` reverses it, leaving your
@@ -231,13 +233,44 @@ The version under `[workspace.package]` in `impl/Cargo.toml` is the project's: e
 and the Android app take theirs from it, and `CHANGELOG.md` records what each release
 carries. `scripts/release.sh X.Y.Z` bumps it to `X.Y.Z-alpha` (every release carries
 the `-alpha` suffix while the project is alpha), dates the changelog section and commits;
-that commit goes to `main` through a pull request, and once it is merged the tag
-`vX.Y.Z-alpha` is made on `main` and pushed. Pushing the tag runs the release workflow,
-which builds the installers for every platform and publishes them as a GitHub release with
-the changelog section as its notes, marked a pre-release. The APK is signed with the
-keystore in the repository secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`,
-`ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`); without them it is signed with a key made for
-the run, which installs but cannot update an app signed with another key.
+that commit goes to `main` through a pull request. The packages are then made once, tried, and
+published as they are (ADR 0048):
+
+1. Start the Release workflow by hand on `main` (Actions, Release, Run workflow) and approve it
+   when it asks. This dry run builds the packages for every platform and signs them, and leaves
+   the six files of a release on its run.
+2. Fetch them from a checkout of the same commit, and try them on the devices. The script
+   verifies them and prints the command that tags them, which you keep for the next step:
+
+   ```sh
+   git fetch origin && git switch --detach origin/main
+   scripts/fetch-signed.sh ../ligature-vX.Y.Z-alpha
+   ```
+
+3. Run that command, in which the tag's message carries the SHA-256 of the `SHA256SUMS` you
+   tried, check the tag and push it. The workflow publishes the files the dry run signed as a
+   GitHub release, marked a pre-release, with the changelog section as its notes:
+
+   ```sh
+   git tag -a vX.Y.Z-alpha COMMIT -m "Ligature Protocol vX.Y.Z-alpha" -m "SHA256SUMS: DIGEST"
+   scripts/check-tag.sh X.Y.Z-alpha ../ligature-vX.Y.Z-alpha .
+   git push origin vX.Y.Z-alpha
+   ```
+
+A dry run is refused on any branch but `main`, and for a version that already has a tag. A tag
+publishes nothing when its commit is not on `main`, or has no signed files or more than one set
+of them, or when the checksum in its message is missing or is not that of the files; after a
+second dry run of one commit, delete the artifact that was not tried. When a trial fails, delete
+that run's signed artifact too, since the fix is a new commit with files of its own. GitHub keeps
+the files for 90 days.
+
+Signing runs in the GitHub environment `release`, whose reviewer approves each dry run and which
+holds the keys as secrets (ADR 0048): `MINISIGN_SECRET_KEY` for the checksum file, and
+`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and
+`ANDROID_KEY_PASSWORD` for the APK. The run fails and names the secret when one is missing, and
+fails when the APK's certificate is not the one every release has had.
+Create the environment with its reviewer before the workflow first runs, since GitHub makes a
+missing one without any.
 
 ## Roadmap
 

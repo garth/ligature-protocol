@@ -40,8 +40,9 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
 Each [release](https://github.com/garth/ligature-protocol/releases) carries
-`ligature-<version>-android.apk`, built by the release workflow and signed with the
-keystore in the repository secrets; sideload it the same way. The app's `versionName` is
+`ligature-<version>-android.apk`, built by the release workflow without a key and
+then signed with the project's keystore, once the run is approved (ADR 0048); sideload it the
+same way. The app's `versionName` is
 the workspace version in `impl/Cargo.toml` and its `versionCode` is derived from it: major,
 minor, patch and a stage digit (0 for `-alpha`, 1 for `-beta`, 2 for `-rc`, 9 for a
 release), so each version installs over the one before it (LP-85, LP-127).

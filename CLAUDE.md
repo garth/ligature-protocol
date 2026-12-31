@@ -253,11 +253,13 @@ The reference implementation is Rust and is also the production implementation
   never by hand, never overwritten.
 - `.github/workflows/ci.yml`: fmt, clippy, test on Linux and macOS; the Android library
   cross-build and Kotlin generation; the debug APK; cargo-deny; markdownlint; JSON Schema
-  compile (ajv). `release.yml` runs on a `v*` tag: it checks the tag against the workspace
-  version, builds the Linux (x86_64, aarch64) and macOS (universal) tarballs with
-  `packaging/package.sh` and the signed APK, signs their checksums with the release key
-  (`scripts/sign-release.sh`, ADR 0042), and publishes a GitHub release with the version's
-  `CHANGELOG.md` section as notes.
+  compile (ajv); the release scripts' tests. Every workflow pins its actions by commit.
+  `release.yml` (ADR 0042, ADR 0048) runs by hand on `main` as a dry run, which builds the Linux
+  (x86_64, aarch64) and macOS (universal) tarballs with `packaging/package.sh` and the APK in
+  jobs that have no key, and signs the APK and the checksums in the job `sign`, whose environment
+  `release` holds the keys and waits for its reviewer. On a `v*` tag it builds nothing: it
+  publishes the files the dry run of that commit signed, if the tag's message carries their
+  checksum, as a GitHub release, with the version's `CHANGELOG.md` section as notes.
 - `packaging/`: `install.sh` and `uninstall.sh`, shipped in each desktop tarball and usable
   from a checkout (binaries to `~/.local/bin`, the systemd user unit or launchd agent
   enabled), and `package.sh`. `scripts/`: `release.sh X.Y.Z` (bumps the one version
@@ -265,8 +267,15 @@ The reference implementation is Rust and is also the production implementation
   `versionCode` derive from, to `X.Y.Z-alpha`, since every release carries `-alpha` while
   the project is alpha, dates the changelog section and commits; never pushes or tags, and
   prints how to tag `vX.Y.Z-alpha` on `main` once the release's pull request is merged),
-  `version.sh`, `changelog-notes.sh`, `sign-release.sh` (the checksum file and its minisign
-  signature; the release job runs it, by hand it takes the key file as its third argument).
+  `version.sh`, `changelog-notes.sh`, and the release workflow's steps: `release-commit.sh` (the
+  commit is on `main` and the tag is where it should be), `check-files.sh` (what `sign` receives
+  is what the builds made), `sign-apk.sh` (with the project's certificate or not at all),
+  `sign-release.sh` (the checksum file and its minisign signature), `verify-release.sh` (that
+  signature against `lpctl`'s public key, over exactly the release's files),
+  `fetch-signed.sh DIR` (the signed files of the commit checked out, for the trials and for
+  publishing, and the command that tags them) and `check-tag.sh VERSION DIR` (the tag's message
+  carries the SHA-256 of that directory's `SHA256SUMS`). `test-release.sh` tests them and
+  `install.sh`, with keys made for the run.
   A change worth a release note goes under Unreleased in `CHANGELOG.md` with its commit.
 
 ## Commands

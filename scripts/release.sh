@@ -9,16 +9,17 @@
 # the Android app take theirs from it), refreshes Cargo.lock, moves the
 # Unreleased section of CHANGELOG.md under the version with today's date,
 # and commits as "Release vX.Y.Z-alpha". It never pushes or tags: the commit
-# goes to main through a pull request, and once that is merged the tag
-# vX.Y.Z-alpha is made on main's commit and pushed (the script prints the
-# commands). The tag starts the release workflow, which builds the installers
-# for every platform and publishes the GitHub release, marked a pre-release,
-# with the changelog section as its notes.
+# goes to main through a pull request, and once that is merged a dry run of the
+# release workflow builds and signs the packages. When they have been tried, the
+# tag vX.Y.Z-alpha is made on that same commit, with their checksum in its
+# message, and pushed (the script prints the steps), and the workflow publishes
+# those packages as a GitHub release, marked a pre-release, with the changelog
+# section as its notes.
 #
 # Needs a clean working tree and a non-empty Unreleased section.
 set -euo pipefail
 
-usage() { sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 [ $# -eq 1 ] || usage
 version=$1
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] \
@@ -58,7 +59,14 @@ git commit -q -m "Release v$version"
 cat <<EOT
 committed the release of v$version on $(git branch --show-current). Next:
   git push -u origin $(git branch --show-current)    # then open a pull request against main
-once the pull request is merged, tag main's commit and push the tag to publish:
-  git fetch origin && git tag -a v$version -m "Ligature Protocol v$version" origin/main
+once the pull request is merged, a dry run builds and signs the packages; approve it on
+its page:
+  gh workflow run release.yml --ref main
+fetch them from a checkout of main's commit, keep the command it prints and try them:
+  git fetch origin && git switch --detach origin/main
+  scripts/fetch-signed.sh ../ligature-v$version
+then run that command, which tags the commit with the checksum of the files you tried,
+check the tag and push it, which publishes the same files:
+  scripts/check-tag.sh $version ../ligature-v$version .
   git push origin v$version
 EOT

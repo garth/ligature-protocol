@@ -35,7 +35,9 @@ release is preceded by a pre-release check against the latest report.
 
 Every release carries `SHA256SUMS` over its files and `SHA256SUMS.minisig`, its signature
 by the project's release key in the minisign format
-([ADR 0042](docs/adr/0042-signed-releases-and-the-update-check.md)). The public key and
+([ADR 0042](docs/adr/0042-signed-releases-and-the-update-check.md)). The release workflow signs
+only after a maintainer approves the run, and stops when a key is missing
+([ADR 0048](docs/adr/0048-releases-are-signed-after-approval.md)). The public key and
 the commands that verify a download are in the
 [install guide](docs/guide/install.md#verifying-a-download); `lpctl upgrade` verifies the
 same signature before it installs anything. A release whose checksum file does not verify

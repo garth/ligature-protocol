@@ -12,21 +12,71 @@ per platform:
 
 Install the same version on every device: the protocol is still changing between releases.
 
+## Verifying a download
+
+Check a release before you unpack or install it. Beside its four packages it carries
+`SHA256SUMS`, their checksums, and `SHA256SUMS.minisig`, that file's signature by the
+project's release key, made with [minisign](https://jedisct1.github.io/minisign/). The public
+key is:
+
+```text
+RWRG8kOII0tLS+Ll66WZ15knTjMWMnxqIxyRfwJRiMB64wBRsGxJy2BJ
+```
+
+1. Install `minisign` from your package manager (`brew install minisign` on a Mac).
+2. Download the package for your platform, `SHA256SUMS` and `SHA256SUMS.minisig` into the same
+    new directory, and keep their names.
+3. In that directory, on Linux:
+
+    ```sh
+    minisign -Vm SHA256SUMS -P RWRG8kOII0tLS+Ll66WZ15knTjMWMnxqIxyRfwJRiMB64wBRsGxJy2BJ &&
+      sha256sum --ignore-missing -c SHA256SUMS
+    ```
+
+    On a Mac:
+
+    ```sh
+    minisign -Vm SHA256SUMS -P RWRG8kOII0tLS+Ll66WZ15knTjMWMnxqIxyRfwJRiMB64wBRsGxJy2BJ &&
+      shasum -a 256 --ignore-missing -c SHA256SUMS
+    ```
+
+The first command prints the trusted comment, `ligature-protocol v<version>`, which has to name
+the version you downloaded. The second prints the package's name and `OK`. If either says
+anything else, do not unpack or install the package: it is not the project's, or it is damaged.
+
+`lpctl upgrade` makes the same checks by itself. For the phone, run them on a computer and send
+the APK to the phone from there. Android checks an update by itself, since it installs one only
+when it is signed with the same key as the app it replaces.
+
 ## Linux
 
 The daemon runs as a systemd user service and expects a Wayland session for the clipboard
 (Hyprland is the first target; any compositor with the `wlr-data-control` protocol should
 work) and a notification daemon on the session bus for notifications.
 
-1. Unpack the tarball and run the installer:
+1. [Verify the download](#verifying-a-download), then unpack the tarball:
 
     ```sh
     tar xzf ligature-<version>-linux-x86_64.tar.gz
     cd ligature-<version>-linux-x86_64
+    ```
+
+    and run its installer. From 0.3.0-alpha on:
+
+    ```sh
+    ./install.sh --verified
+    ```
+
+    Up to 0.2.0-alpha, whose installer stops at that option:
+
+    ```sh
     ./install.sh
     ```
 
-    It copies `ligatured`, `lpctl` and `lpview` to `~/.local/bin`, installs the `ligatured`
+    `--verified` says that you have checked the tarball. The installer cannot check that for
+    you, since it comes out of the same tarball: without the option it stops and reminds you.
+
+    The installer copies `ligatured`, `lpctl` and `lpview` to `~/.local/bin`, installs the `ligatured`
     user unit and starts it. Make sure `~/.local/bin` is on your `PATH`.
 
 2. Open the port. The service fixes the daemon's UDP port at 47471 so that one firewall rule
@@ -77,15 +127,29 @@ screens.
 
 The daemon runs as a per-user launchd agent that starts at login.
 
-1. Unpack the tarball and run the installer:
+1. [Verify the download](#verifying-a-download), then unpack the tarball:
 
     ```sh
     tar xzf ligature-<version>-macos-universal.tar.gz
     cd ligature-<version>-macos-universal
+    ```
+
+    and run its installer. From 0.3.0-alpha on:
+
+    ```sh
+    ./install.sh --verified
+    ```
+
+    Up to 0.2.0-alpha, whose installer stops at that option:
+
+    ```sh
     ./install.sh
     ```
 
-    It copies `lpctl` and `lpview` to `~/.local/bin` and the daemon, inside
+    `--verified` says that you have checked the tarball. The installer cannot check that for
+    you, since it comes out of the same tarball: without the option it stops and reminds you.
+
+    The installer copies `lpctl` and `lpview` to `~/.local/bin` and the daemon, inside
     `Ligature.app`, to `~/Applications`, writes
     `~/Library/LaunchAgents/org.ligatureprotocol.ligatured.plist` and loads it. The port is
     fixed at 47471 here too; if the macOS firewall is on, allow Ligature when it asks.
@@ -144,7 +208,8 @@ The daemon runs as a per-user launchd agent that starts at login.
 
 ## Android
 
-1. Allow installs from the source you use (your browser or file manager) and open the APK.
+1. [Verify the APK](#verifying-a-download) on a computer and send it to the phone. Allow
+    installs from the source you use (your browser or file manager) and open the APK.
     The release APK is signed with the project's key; an update installs over the previous
     version and keeps your identity.
 2. Open Ligature once. It starts the node as a service and asks to post notifications on
@@ -186,27 +251,6 @@ Ubuntu, `libxkbcommon-devel` on Fedora, `libxkbcommon` on Arch.
 The Android app builds from `impl/android` with the Android SDK and NDK; its
 [README](https://github.com/garth/ligature-protocol/blob/main/impl/android/README.md) has
 the steps.
-
-## Verifying a download
-
-Every release also carries `SHA256SUMS`, the checksums of its four files, and
-`SHA256SUMS.minisig`, the checksum file's signature by the project's release key, made with
-[minisign](https://jedisct1.github.io/minisign/). The public key is:
-
-```text
-RWRG8kOII0tLS+Ll66WZ15knTjMWMnxqIxyRfwJRiMB64wBRsGxJy2BJ
-```
-
-With `minisign` (or `rsign`) installed, in the directory holding the downloads:
-
-```sh
-minisign -Vm SHA256SUMS -P RWRG8kOII0tLS+Ll66WZ15knTjMWMnxqIxyRfwJRiMB64wBRsGxJy2BJ
-sha256sum --ignore-missing -c SHA256SUMS     # shasum -a 256 --ignore-missing -c SHA256SUMS on a Mac
-```
-
-The first command prints the trusted comment, `ligature-protocol v<version>`, which should
-name the release you downloaded; the second prints `OK` for each file present. A release
-whose checksum file does not verify is not the project's.
 
 ## Where things live
 

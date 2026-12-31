@@ -10,7 +10,7 @@ shows this device's person and keys, the port it listens on and the peers it is 
 to right now:
 
 ```text
-ligatured 0.2.0-alpha
+ligatured 0.3.0-alpha
 initialised: true
 person:      Garth (z6Mkkaz8L7J2HSv4q15GT7vTH9Pw8PfacYetAanAS8bZfGC5)
 device:      tmarchy (mCgtFQcD…)
@@ -95,9 +95,9 @@ lpctl caps
 ```
 
 shows the capabilities this device and each connected device currently offer (clipboard,
-notifications, files, keyboard and mouse, screen) with their limits, such as the clipboard's push
-bound and how many files a device
-takes at once. The list is live: a device that disconnects drops out.
+notifications, files, keyboard and mouse, screen, camera) with their limits, such as the
+clipboard's push bound and how many files a device takes at once. The list is live: a device
+that disconnects drops out.
 
 ```sh
 lpctl grants

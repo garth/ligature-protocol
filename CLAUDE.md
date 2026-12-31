@@ -27,12 +27,13 @@ Linux and an event tap on the Mac, keys carrying their meaning by ADR 0043, the 
 touchpad and keyboard) and milestone 8 (a display watched in `lpview` or the app and driven
 from it: the ScreenCast portal and ffmpeg on Linux, ScreenCaptureKit and VideoToolbox on the
 Mac, media projection and `MediaCodec` on the phone, H.264 with a keyframe only at the start
-and on request), both run with the real devices before the release. On `main` since
-2026-11-09, unreleased and not yet run with the real devices, is milestone 9 (a share of the
+and on request), both run with the real devices before the release. Since 0.3.0-alpha it
+also implements milestone 9 (a share of the
 `screen` family started by the sharer as a cast, with `offer` and a `receives` param; windows
 beside displays, listed by a Mac and picked in the portal on Linux; Opus sound on the share's
 stream as `audio` messages, captured through PipeWire, ScreenCaptureKit and Android's
-playback capture and played by `lpview` through ffmpeg and by the app) and milestone 10 (the
+playback capture and played by `lpview` through ffmpeg and by the app; of the real devices,
+only a Linux display cast to the phone has run, on 2026-11-08) and milestone 10 (the
 `camera` family, the screen family under its own names with `cameras` and a `presents` param:
 PipeWire's cameras on Linux, AVFoundation's on the Mac and Camera2's on the phone, each with
 the microphone; a received camera shown in `lpview` or the app, and presented on Linux as a

@@ -4,9 +4,10 @@
 > [Releases page](https://github.com/garth/ligature-protocol/releases), tagged
 > `vX.Y.Z-alpha`: the reference implementation shares the clipboard, notifications and
 > files, one keyboard and mouse, and screens watched and driven from another device,
-> between a Linux machine, a Mac and an Android phone (milestones 1 to 5, 7 and 8). Nothing
-> is stable yet: the specification is a draft and the wire format may change between
-> releases.
+> between a Linux machine, a Mac and an Android phone (milestones 1 to 5, 7 and 8).
+> 0.3.0-alpha adds casting, sound and cameras (milestones 9 and 10), which have run only in
+> part between the Linux machine and the phone and not yet on the Mac. Nothing is
+> stable yet: the specification is a draft and the wire format may change between releases.
 
 Ligature Protocol binds the devices a person owns, and the devices a household shares,
 into one trusted group, whatever they run: Linux and macOS desktops and laptops, Android
@@ -133,7 +134,8 @@ The `impl/` workspace contains:
 - `ligatured`: the user daemon (control socket; systemd user unit and launchd agent)
 - `lpctl`: the command line: pairing, files, the input layout, screens, permissions, upgrade
   and diagnostics
-- `lpview`: the screen viewer, a window showing another device's display and driving it
+- `lpview`: the screen viewer, a window showing another device's display and driving it, or
+  showing one of its cameras
 - `lp-vectors`: conformance vector formats and loader (test support; the vectors live in
   `vectors/`)
 - `ligature-android`: the daemon as a library for the Android app in `impl/android`, with
@@ -174,14 +176,14 @@ sharing device's own consent, and drive it from the picture
 [milestone 4](docs/milestones/04-files.md),
 [milestone 5](docs/milestones/05-rich-clipboard.md),
 [milestone 7](docs/milestones/07-shared-input.md) and
-[milestone 8](docs/milestones/08-remote-desktop.md). On `main` and not yet in a release:
-a screen or one window cast from the device that has it to another, and the sharing
+[milestone 8](docs/milestones/08-remote-desktop.md). New in 0.3.0-alpha: a
+screen or one window cast from the device that has it to another, and the sharing
 device's sound with every share ([milestone 9](docs/milestones/09-cast-and-sound.md)),
-implemented on all three platforms and awaiting its run with the real devices; and a camera
-watched from another device, with its microphone, or used by a Linux machine's programs as
-a webcam ([milestone 10](docs/milestones/10-camera.md)), run between the Linux machine and
-the phone and written but not yet run on the Mac. Everything else in the specification
-is unimplemented.
+implemented on all three platforms and so far run only as a Linux display cast to the phone;
+and a camera watched from another device, with its microphone, or used by a Linux machine's
+programs as a webcam ([milestone 10](docs/milestones/10-camera.md)), run between the Linux
+machine and the phone and written but not yet run on the Mac. Everything else in the
+specification is unimplemented.
 Apple phones and tablets are off the roadmap for now, because iOS does not let a person run
 an always-on peer on a device they own; what the platform would allow is recorded in the
 [platform notes](docs/spec/08-platform-notes.md#4-ios-and-ipados).
@@ -302,12 +304,13 @@ follow them.
    ([plan](docs/milestones/07-shared-input.md)).
 8. **A screen viewed, then controlled, from another device.** Done and released in
    0.2.0-alpha ([plan](docs/milestones/08-remote-desktop.md)).
-9. **A screen or a window cast to another device, with its sound.** Implemented on `main`:
+9. **A screen or a window cast to another device, with its sound.** In 0.3.0-alpha:
    a share started from the device that has the picture, windows beside displays, and Opus
-   sound on the share's stream; its run with the real devices is pending
+   sound on the share's stream. A Linux display has been cast to the phone; the rest of its
+   run with the real devices is pending
    ([plan](docs/milestones/09-cast-and-sound.md)).
-10. **A camera used from another device, as a picture and as a webcam.** Implemented on
-    `main`: a camera shared with its microphone from all three platforms and shown on all
+10. **A camera used from another device, as a picture and as a webcam.** In
+    0.3.0-alpha: a camera shared with its microphone from all three platforms and shown on all
     three, and presented to a Linux machine's programs as a webcam. A Mac and the phone do
     not present one, since neither system lets an app offer a camera to other programs. Run
     between the Linux machine and the phone; its run on the Mac is pending
@@ -326,7 +329,7 @@ side, at [ligatureprotocol.org](https://ligatureprotocol.org/).
   [first steps](docs/guide/first-steps.md), [the clipboard](docs/guide/clipboard.md),
   [notifications](docs/guide/notifications.md), [files](docs/guide/files.md),
   [keyboard and mouse](docs/guide/input.md), [screens](docs/guide/screen.md),
-  [your devices](docs/guide/devices.md),
+  [cameras](docs/guide/cameras.md), [your devices](docs/guide/devices.md),
   [upgrading and uninstalling](docs/guide/upgrade-uninstall.md) and
   [troubleshooting](docs/guide/troubleshooting.md)
 - [Specification overview](docs/spec/00-overview.md)

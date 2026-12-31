@@ -37,7 +37,14 @@ keyboard says; the phone is a touchpad for either, and your desktops can drive t
 ### Screens from anywhere
 
 Watch another of your devices' screens in a window or on the phone, and click to drive it;
-the phone can be watched with nobody at it once you allow it. [Screens](guide/screen.md)
+the phone can be watched with nobody at it once you allow it. From 0.3.0-alpha you can also
+cast a screen or a window to another device, and the sound comes with the picture.
+[Screens](guide/screen.md)
+
+### The phone's camera on your computer
+
+From 0.3.0-alpha, watch one device's camera from another, or use the phone as a webcam on a
+Linux machine, with its microphone. [Cameras](guide/cameras.md)
 
 ### Yours alone
 
@@ -53,7 +60,7 @@ introducer devices in a proximity ceremony with a QR code and a six-digit code. 
 each other on the local network and hold one QUIC connection per pair, with TLS 1.3 and
 their own keys as the credentials, so the session itself is the end-to-end layer. Over it,
 devices advertise capabilities (clipboard, notifications, files, the keyboard and mouse,
-screens, and more to come) and use
+screens, cameras, and more to come) and use
 each other's. There is no shared database: each device keeps its own signed facts and
 gossips them to its peers, revocations first. The [specification](spec/00-overview.md) has
 the whole design, and the
@@ -68,7 +75,9 @@ notifications, file transfer, one keyboard and mouse across your devices (the po
 crossing from one desktop to the next at the edge of the screen, the phone a touchpad for
 either or driven from them) and screens watched and driven from another device, in a window
 on a desktop or in the app on the phone, between a Linux machine, a Mac and an Android
-phone on one network. Next come the phone's messages and calls and media control.
+phone on one network. 0.3.0-alpha adds casting, the sound that goes with a shared screen, and
+cameras; these have run in part between the Linux machine and the phone, and not yet on the
+Mac. Next come the phone's messages and calls and media control.
 Remote connections, sharing between people and shared household devices are specified and
 not yet built. Each release is reviewed against the project's threat model before it goes
 out; the reports are in the

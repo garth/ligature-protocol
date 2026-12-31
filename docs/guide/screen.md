@@ -6,9 +6,12 @@ H.264 on the device that shares and decoded on the one that watches. The phone c
 drive a desktop, share its own screen with one, and be driven from the picture once
 Ligature is on under Accessibility.
 
-From the release after 0.2.0-alpha you can also go the other way, and **cast** a screen or
-one window from the device you are at to another, and a share carries the sharing device's
-**sound** ([Casting](#casting-a-screen-or-a-window), [Sound](#sound)).
+From 0.3.0-alpha you can also go the other way, and **cast** a screen or one window from the
+device you are at to another, and a share carries the sharing device's **sound**
+([Casting](#casting-a-screen-or-a-window), [Sound](#sound)). Both are new and little tried. A
+Linux display has been cast to an Android phone, with its sound sent and decoded but not
+listened to. Casting, windows and sound have not yet been run on a Mac, nor has a window cast
+from Linux or a cast started on the phone.
 
 ## Watching a desktop from a desktop
 
@@ -237,7 +240,7 @@ writes its Opus packets to that file, for checking that sound arrives.
 - A device takes up to four casts from each other device at a time, counting one that waits
   to be taken, and refuses the next as busy. Stop one, or close its window, to make room.
 - Up to 0.2.0-alpha a whole display is shared, never a single window, and a share carries
-  no sound. After it, a window is shared from a Mac by its id and from Linux as a cast, a
+  no sound. From 0.3.0-alpha, a window is shared from a Mac by its id and from Linux as a cast, a
   window is never driven, and the phone shares what Android's dialog gives it.
 - A locked phone shares its lock screen but not its PIN, pattern or password screen, which
   is entered unseen from a viewer.

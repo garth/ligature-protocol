@@ -3,10 +3,24 @@
 Every release of the Ligature Protocol reference implementation, newest first, in the
 shape of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version is the one
 under `[workspace.package]` in `impl/Cargo.toml`, shared by every crate and the Android
-app; `scripts/release.sh` moves the Unreleased section under a version and tags it, and the
-release workflow publishes the section as the release notes with the installers.
+app. `scripts/release.sh` moves the Unreleased section under a version, and the release
+workflow publishes the section as the release notes with the installers.
 
 ## [Unreleased]
+
+## [0.3.0-alpha] - 2026-12-31
+
+This is an alpha: the specification is a draft and the wire format may change between
+releases, so update every device together. Casting, sound and cameras are new, and only some
+of them have run on real devices, on development builds:
+
+- Between a Linux machine and an Android phone: a Linux display cast to the phone with its
+  sound sent and decoded, though nobody listened to it; a camera watched in each direction;
+  a test picture cast to the phone as a camera; and the phone's camera and
+  microphone presented on the Linux machine, where Firefox opened the camera.
+- Not yet: anything new on a Mac, which includes casting, windows, sound and cameras; a
+  window cast from Linux; a cast started on the phone; and a video call with a presented
+  camera.
 
 ### Added
 
@@ -54,6 +68,9 @@ release workflow publishes the section as the release notes with the installers.
   background is a notification to tap unless Ligature is on under Accessibility (LP-209).
 - The guide has a page on cameras, and the platform notes say what each platform does with
   one and why a Mac and a phone do not present one (LP-210).
+- A device takes up to four casts from each other device at a time, and up to four cameras,
+  shown or presented. It refuses the next as busy, and the casting device says to stop one
+  and try again (#18).
 
 ### Changed
 
@@ -76,32 +93,28 @@ release workflow publishes the section as the release notes with the installers.
   and installs the next newest one that does, if it is newer than the version running.
   `lpctl upgrade --check` and the daily notice name only a release whose checksum file
   verifies (#11).
-
 - A device whose screen, camera, input, notifications or files offer changes tells its
   peers in one step. It used to withdraw the old offer before it sent the new one, and a
-  watch started between the two was refused with "offers no screen".
-- A device takes up to four casts from each other device at a time, and up to four cameras,
-  shown or presented. It refuses the next as busy, and the casting device says to stop one
-  and try again.
+  watch started between the two was refused with "offers no screen" (#16).
 - Stopping a share, a camera or its microphone on the sharing device ends it at once, even
   when the device watching it has stopped reading. `lpctl screen stop` and `lpctl camera
   stop` answer once the capture has ended, and otherwise name what still runs. They also end
   a share that is still starting and a cast that waits for its answer, which `lpctl screen
   status` and `lpctl camera status` now list. On Linux, where the
   screen is captured without the desktop portal, a capture that says nothing within three
-  seconds of its start is ended, and a stop ends one that is being started again.
+  seconds of its start is ended, and a stop ends one that is being started again (#18).
 - Stopping a received camera, or closing the window that shows a share, ends it at once on
-  the receiving device when the sharing device has stopped reading.
+  the receiving device when the sharing device has stopped reading (#18).
 - A click in a watched display goes to that display or nowhere. With two or more displays of
   one device open on the same device, clicking to drive is refused until only one is left;
-  the click could land on the wrong display before.
+  the click could land on the wrong display before (#18).
 - `lpctl screen status` and `lpctl camera status` list every share a device receives, also
-  when two of them name the same source.
+  when two of them name the same source (#18).
 - The log names an offered window, display or camera by its id and kind, and a Mac's cameras by
-  their ids. It used to hold their names, such as a window's title.
+  their ids. It used to hold their names, such as a window's title (#22).
 - On Linux the camera list holds only the PipeWire video sources that say they are cameras,
   virtual cameras among them, and only those can be opened. It used to hold every video source,
-  which could include another program's screen cast.
+  which could include another program's screen cast (#22).
 
 ### Security
 
@@ -114,12 +127,16 @@ release workflow publishes the section as the release notes with the installers.
   devices, or end a screen share or the shared input, until the daemon was restarted.
   Restart the daemon after upgrading, which `lpctl upgrade` and `install.sh` do (#17). It also
   fixes RUSTSEC-2026-0740: one message on the bus could use up the daemon's memory or cut it
-  off from the bus.
+  off from the bus (#20).
 - The trust store's bundled SQLite is 3.55.0, through rusqlite 0.44, up from 3.53.2; 3.54.0
   fixed CVE-2026-119375 (RUSTSEC-2026-0459). rustix is 1.1.7, up from 1.1.5; 1.1.6 fixed
   RUSTSEC-2026-0486 (LP-215, #1, #17).
+- curve25519-dalek is 5.1.1 and serde_json 1.0.157, past RUSTSEC-2026-0620 and
+  RUSTSEC-2026-0649, -0650 and -0659. The released packages were not affected: the first is
+  in an AVX-512 backend they are not built with, and the others need a serde_json feature or
+  a kind of map that Ligature does not use (LP-217, #1, #17).
 - A packet of a share's sound larger than 61,440 bytes is dropped by the device that receives
-  it, and is never written to the player. Ligature's own sound is far below that.
+  it, and is never written to the player. Ligature's own sound is far below that (#22).
 
 ## [0.2.0-alpha] - 2026-11-08
 

@@ -8,6 +8,8 @@ workflow publishes the section as the release notes with the installers.
 
 ## [Unreleased]
 
+## [0.3.0-alpha] - 2026-12-31
+
 This is an alpha: the specification is a draft and the wire format may change between
 releases, so update every device together. Casting, sound and cameras are new, and only some
 of them have run on real devices, on development builds:

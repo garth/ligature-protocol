@@ -5,9 +5,9 @@ Linux machine, presented to its programs as a webcam, so a video call there uses
 camera and microphone as if they were plugged in. The picture and the sound go straight
 between the two devices, as a watched screen's do.
 
-Cameras are on `main` and in no release yet, so they come after 0.2.0-alpha. They have run
-between a Linux machine and an Android phone; the Mac's part is written and has not yet
-been run on a Mac.
+Cameras come with 0.3.0-alpha, and every device that takes part needs that release or a later
+one. They have run between a Linux machine and an Android phone; the Mac's part is written and
+has not yet been run on a Mac.
 
 ## Seeing which cameras a device has
 
@@ -52,10 +52,11 @@ running; `lpctl camera stop` ends it, and the camera and the microphone go away.
 - The camera is offered as a PipeWire camera, which a program lists when it finds cameras
   through PipeWire. A browser does where its PipeWire camera support is on: in Chromium
   that is the flag `enable-webrtc-pipewire-camera`, in Firefox the setting
-  `media.webrtc.camera.allow-pipewire`. Which programs list it has not been checked yet. A
-  program that reads cameras only through the older V4L2 interface does not see it unless
-  the `v4l2loopback` kernel module is loaded. With the module, the same picture also goes
-  to its first loopback device, which carries the name the module was loaded with:
+  `media.webrtc.camera.allow-pipewire`. Firefox has opened a phone's camera this way;
+  Chromium has not been tried, nor has a video call in either. A program that reads cameras
+  only through the older V4L2 interface does not see it unless the `v4l2loopback` kernel
+  module is loaded. With the module, the same picture also goes to its first loopback
+  device, which carries the name the module was loaded with:
 
   ```sh
   sudo modprobe v4l2loopback exclusive_caps=1 card_label="Ligature camera"

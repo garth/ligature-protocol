@@ -51,8 +51,10 @@ own device, and Ligature exists in part as an open alternative to that.
 
 ## Status
 
-Ligature is alpha. The releases work for the owner's three devices and are used daily, but
-the protocol is a draft and the wire format may change between releases, so update every
+Ligature is alpha. The releases work for the owner's three devices and are used daily.
+Casting, sound and cameras, new in 0.3.0-alpha, have been tried far less, and the pages on
+[screens](screen.md) and [cameras](cameras.md) say what has run and on which devices. The
+protocol is a draft and the wire format may change between releases, so update every
 device together. Problems go to the project's
 [issue tracker](https://github.com/garth/ligature-protocol/issues); anything that looks like
 a security problem goes through a

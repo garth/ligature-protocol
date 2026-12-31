@@ -70,10 +70,12 @@ presents, and all of it over the control socket.
 
 **Cameras are PipeWire's, listed by `pw-dump`.** `camera_linux` links no media library, as
 the screen's capture links none. The daemon reads `pw-dump`'s JSON every ten seconds and
-lists every node of the class `Video/Source` that offers raw pictures, the session's
+lists every node of the class `Video/Source` that says it is a camera (the `media.role`
+`Camera`, or a `device.api` of `v4l2` or `libcamera`) and offers raw pictures, the session's
 preferred one first: its `node.name` is the camera's id, its description the name,
 `api.libcamera.location` the facing, and its size the largest it offers within 1920 by
-1080, at 30 a second where it says no rate. A laptop camera behind libcamera, such as this
+1080, at 30 a second where it says no rate. The class alone is not enough, since some portals
+give a screen cast the same one. A laptop camera behind libcamera, such as this
 machine's, appears nowhere else. The daemon reads PipeWire directly and not through the
 Camera portal: the portal exists to let a sandboxed program reach what an unsandboxed one
 already reaches, so its remote would only narrow what the daemon has, and there is no

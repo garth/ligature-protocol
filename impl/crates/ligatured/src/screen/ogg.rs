@@ -8,6 +8,13 @@
 /// Samples per 20 ms packet at 48 kHz.
 pub const SAMPLES_PER_PACKET: u64 = 960;
 
+/// The largest Opus packet taken from another device or written to a page:
+/// the size RFC 7845 section 6 expects every player to take, and allows it
+/// to refuse above. A 20 ms packet without padding is at most 10,216 bytes
+/// (RFC 6716: eight 2.5 ms frames of 1,275 bytes and their lengths), and one
+/// page holds up to 65,024, so every packet within this fits in a page.
+pub const MAX_PACKET_BYTES: usize = 61_440;
+
 /// The Ogg page CRC: polynomial 0x04c11db7, no reflection, no final XOR.
 #[must_use]
 pub fn crc(bytes: &[u8]) -> u32 {
@@ -67,13 +74,19 @@ impl Writer {
         out
     }
 
-    /// One page carrying one 20 ms packet.
+    /// One page carrying one 20 ms packet, or `None` for a packet larger
+    /// than [`MAX_PACKET_BYTES`], which leaves the stream as it was.
     #[must_use]
-    pub fn packet(&mut self, packet: &[u8]) -> Vec<u8> {
+    pub fn packet(&mut self, packet: &[u8]) -> Option<Vec<u8>> {
+        if packet.len() > MAX_PACKET_BYTES {
+            return None;
+        }
         self.granule += SAMPLES_PER_PACKET;
-        self.page(packet, 0, self.granule)
+        Some(self.page(packet, 0, self.granule))
     }
 
+    /// The page for `packet`, which its callers keep within
+    /// [`MAX_PACKET_BYTES`]: the count of lacing values is one byte.
     fn page(&mut self, packet: &[u8], flags: u8, granule: u64) -> Vec<u8> {
         let mut lacing = Vec::new();
         let mut left = packet.len();
@@ -191,7 +204,7 @@ mod tests {
         let mut bytes = w.headers(2);
         let packets: Vec<Vec<u8>> = vec![vec![0xfc; 3], vec![0xfd; 300], vec![1]];
         for p in &packets {
-            bytes.extend(w.packet(p));
+            bytes.extend(w.packet(p).unwrap());
         }
         // Fed in uneven pieces.
         let mut r = Reader::default();
@@ -228,6 +241,42 @@ mod tests {
         assert_eq!(granules, [0, 0, 960, 1920, 2880]);
     }
 
+    #[test]
+    fn the_largest_packet_fits_in_one_page_and_a_larger_one_is_refused() {
+        let mut w = Writer::new(7);
+        let mut bytes = w.headers(1);
+        let largest = vec![0xfc; MAX_PACKET_BYTES];
+        let page = w.packet(&largest).unwrap();
+        assert_eq!(usize::from(page[26]), MAX_PACKET_BYTES / 255 + 1);
+        bytes.extend(page);
+        assert_eq!(w.packet(&vec![0xfc; MAX_PACKET_BYTES + 1]), None);
+        // The refused packet took no place in the stream.
+        let next = w.packet(&[1]).unwrap();
+        assert_eq!(next[18..22], 3u32.to_le_bytes());
+        assert_eq!(next[6..14], (2 * SAMPLES_PER_PACKET).to_le_bytes());
+        bytes.extend(next);
+        assert_eq!(Reader::default().push(&bytes), vec![largest, vec![1]]);
+    }
+
+    #[test]
+    fn a_page_inside_a_packet_stays_part_of_the_packet() {
+        let inner = raw_page(&[4], b"mine", 9);
+        // Within the limit it is the packet's bytes, whatever they hold.
+        let mut w = Writer::new(7);
+        let mut bytes = w.headers(1);
+        let mut packet = vec![0xfc; 600];
+        packet.extend(&inner);
+        bytes.extend(w.packet(&packet).unwrap());
+        assert_eq!(Reader::default().push(&bytes), vec![packet]);
+        // At 65,280 bytes the count of lacing values, 257, would wrap to 1:
+        // a reader would take 255 bytes as the page and look for the next
+        // one in the rest. No page is written.
+        let mut packet = vec![0xfc; 255];
+        packet.extend(&inner);
+        packet.resize(65_280, 0);
+        assert_eq!(w.packet(&packet), None);
+    }
+
     /// A page with the given lacing values and body, as another writer might
     /// make it.
     fn raw_page(lacing: &[u8], body: &[u8], sequence: u32) -> Vec<u8> {
@@ -262,7 +311,7 @@ mod tests {
         assert_eq!(got, vec![joined, vec![7, 7]]);
         // The writer itself ends a 255-byte packet within its page.
         let mut w = Writer::new(1);
-        let page = w.packet(&[9u8; 255]);
+        let page = w.packet(&[9u8; 255]).unwrap();
         assert_eq!(page[26], 2, "two lacing values");
         assert_eq!(&page[27..29], &[255, 0]);
     }

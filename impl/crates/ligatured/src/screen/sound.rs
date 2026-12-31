@@ -516,7 +516,7 @@ mod tests {
         let mut writer = super::super::ogg::Writer::new(7);
         let mut ogg = writer.headers(1);
         for n in 1..=3u8 {
-            ogg.extend(writer.packet(&[n; 40]));
+            ogg.extend(writer.packet(&[n; 40]).unwrap());
         }
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sound.ogg");

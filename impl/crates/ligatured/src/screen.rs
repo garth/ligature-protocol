@@ -1547,6 +1547,8 @@ impl ScreenSync {
         // keyframe, which the sharer has been asked for, so the decoder never
         // sees a frame whose reference it missed.
         let mut waiting_key = false;
+        // Said once a share, however many packets are dropped.
+        let mut oversized = false;
         let reason = loop {
             tokio::select! {
                 incoming = self.recv(&mut stream) => {
@@ -1586,6 +1588,14 @@ impl ScreenSync {
                             }
                         }
                         Ok(Some(ScreenMessage::Audio(Audio { seq, at, bytes }))) => {
+                            // Every receiver's sound comes through here: a
+                            // viewer's, the app's and a presented camera's.
+                            if bytes.0.len() > ogg::MAX_PACKET_BYTES {
+                                if !std::mem::replace(&mut oversized, true) {
+                                    tracing::warn!(%peer, bytes = bytes.0.len(), most = ogg::MAX_PACKET_BYTES, "a packet of sound is too large; dropping it and any like it");
+                                }
+                                continue;
+                            }
                             if let Some(w) = lock(&self.watching).get_mut(&key) {
                                 w.audio += 1;
                             }
@@ -2558,11 +2568,6 @@ fn launch(
 ) -> OnOffer {
     let (data_dir, runtime_dir) = (locations.data_dir.clone(), locations.runtime_dir.clone());
     Arc::new(move |peer, offer, place| {
-        let name = offer
-            .source
-            .name
-            .clone()
-            .unwrap_or_else(|| offer.source.id.clone());
         let mut command = std::process::Command::new(&lpview);
         command.arg("--receive");
         if family == Family::Camera {
@@ -2582,7 +2587,7 @@ fn launch(
             .spawn()
         {
             Ok(mut child) => {
-                tracing::info!(%peer, source = %name, "lpview started for an offered cast");
+                tracing::info!(%peer, source = %offer.source.id, kind = %offer.source.kind, "lpview started for an offered cast");
                 // The cast has its place for as long as its window is open.
                 std::thread::spawn(move || {
                     let _ = child.wait();

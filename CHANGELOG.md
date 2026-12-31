@@ -110,6 +110,11 @@ of them have run on real devices, on development builds:
   the click could land on the wrong display before (#18).
 - `lpctl screen status` and `lpctl camera status` list every share a device receives, also
   when two of them name the same source (#18).
+- The log names an offered window, display or camera by its id and kind, and a Mac's cameras by
+  their ids. It used to hold their names, such as a window's title (#22).
+- On Linux the camera list holds only the PipeWire video sources that say they are cameras,
+  virtual cameras among them, and only those can be opened. It used to hold every video source,
+  which could include another program's screen cast (#22).
 
 ### Security
 
@@ -130,6 +135,8 @@ of them have run on real devices, on development builds:
   RUSTSEC-2026-0649, -0650 and -0659. The released packages were not affected: the first is
   in an AVX-512 backend they are not built with, and the others need a serde_json feature or
   a kind of map that Ligature does not use (LP-217, #1, #17).
+- A packet of a share's sound larger than 61,440 bytes is dropped by the device that receives
+  it, and is never written to the player. Ligature's own sound is far below that (#22).
 
 ## [0.2.0-alpha] - 2026-11-08
 

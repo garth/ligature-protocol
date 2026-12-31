@@ -140,8 +140,15 @@ fn rate_of(value: &serde_json::Value) -> Option<u32> {
 }
 
 /// The cameras in `pw-dump`'s output: every node of the class `Video/Source`
-/// that offers raw pictures and is not one this daemon presents, the
-/// session's preferred one first.
+/// that says it is a camera, offers raw pictures and is not one this daemon
+/// presents, the session's preferred one first. A share finds its camera in
+/// the same list, so nothing else can be opened by its id.
+///
+/// The class alone does not make a camera: the wlroots and Hyprland portals
+/// give a screen cast the same one, with no role. PipeWire marks what it
+/// reads through V4L2 or libcamera with both the role `Camera` and the
+/// device's API, a `v4l2loopback` device among them, and a program that
+/// offers a camera of its own gives it the role.
 #[must_use]
 pub fn pipewire_cameras(dump: &str) -> Vec<Found> {
     let Ok(serde_json::Value::Array(objects)) = serde_json::from_str(dump) else {
@@ -154,6 +161,11 @@ pub fn pipewire_cameras(dump: &str) -> Vec<Found> {
             let props = info.get("props")?;
             let text = |key: &str| props.get(key).and_then(serde_json::Value::as_str);
             if text("media.class")? != "Video/Source" {
+                return None;
+            }
+            let camera = text("media.role") == Some("Camera")
+                || matches!(text("device.api"), Some("v4l2" | "libcamera"));
+            if !camera {
                 return None;
             }
             let name = text("node.name")?;
@@ -1208,10 +1220,12 @@ impl Sink {
                 while queue.try_recv().is_ok() {}
                 while flowing {
                     let Ok(packet) = queue.recv() else { break };
+                    let Some(page) = writer.packet(&packet) else {
+                        continue;
+                    };
                     // A player without its output would be moved to the
                     // default one: it ends with it.
-                    flowing = processes.running(loopback)
-                        && stdin.write_all(&writer.packet(&packet)).is_ok();
+                    flowing = processes.running(loopback) && stdin.write_all(&page).is_ok();
                 }
                 drop(stdin);
                 processes.end(player);
@@ -1411,7 +1425,8 @@ mod tests {
           {"mediaType": "video", "mediaSubtype": "raw", "format": "RGBA",
            "size": {"width": 3856, "height": 2176}}]}}},
       {"id": 140, "type": "PipeWire:Interface:Node", "info": {
-        "props": {"media.class": "Video/Source", "node.name": "v4l2_input.usb-0_1",
+        "props": {"media.class": "Video/Source", "device.api": "v4l2",
+                  "node.name": "v4l2_input.usb-0_1",
                   "node.nick": "USB camera", "priority.session": 1000},
         "params": {"EnumFormat": [
           {"mediaType": "video", "mediaSubtype": "mjpg",
@@ -1425,7 +1440,8 @@ mod tests {
           {"mediaType": "video", "mediaSubtype": "raw", "format": "YUY2",
            "size": {"width": 640, "height": 480}, "framerate": {"num": 120, "denom": 1}}]}}},
       {"id": 141, "type": "PipeWire:Interface:Node", "info": {
-        "props": {"media.class": "Video/Source", "node.name": "v4l2_input.mjpeg_only"},
+        "props": {"media.class": "Video/Source", "media.role": "Camera",
+                  "device.api": "v4l2", "node.name": "v4l2_input.mjpeg_only"},
         "params": {"EnumFormat": [
           {"mediaType": "video", "mediaSubtype": "mjpg",
            "size": {"width": 1280, "height": 720}}]}}},
@@ -1437,7 +1453,8 @@ mod tests {
           {"mediaType": "video", "mediaSubtype": "raw", "format": "I420",
            "size": {"width": 1280, "height": 720}}]}}},
       {"id": 150, "type": "PipeWire:Interface:Node", "info": {
-        "props": {"media.class": "Video/Source", "node.name": "says_nothing"}}},
+        "props": {"media.class": "Video/Source", "media.role": "Camera",
+                  "node.name": "says_no_formats"}}},
       {"id": 160, "type": "PipeWire:Interface:Node", "info": {
         "props": {"media.class": "Audio/Source", "node.name": "alsa_input.mic"}}}
     ]"#;
@@ -1453,7 +1470,7 @@ mod tests {
             [
                 "v4l2_input.usb-0_1",
                 "libcamera_input.__SB_.PC00.LNK1",
-                "says_nothing"
+                "says_no_formats"
             ]
         );
         let usb = &found[0];
@@ -1489,6 +1506,36 @@ mod tests {
 
         assert!(pipewire_cameras("").is_empty());
         assert!(pipewire_cameras("{\"not\": \"a list\"}").is_empty());
+    }
+
+    #[test]
+    fn a_video_source_is_a_camera_only_when_it_says_so() {
+        // The properties each program gives its node, from its source.
+        let listed = |props: &str| {
+            let dump = format!(
+                r#"[{{"type": "PipeWire:Interface:Node", "info": {{
+                    "props": {{"media.class": "Video/Source", "node.name": "a_node"{props}}}}}}}]"#
+            );
+            pipewire_cameras(&dump).len() == 1
+        };
+        // A camera PipeWire reads, by either property.
+        let v4l2 = r#", "media.role": "Camera", "device.api": "v4l2""#;
+        assert!(listed(v4l2));
+        assert!(listed(r#", "device.api": "v4l2""#));
+        assert!(listed(r#", "device.api": "libcamera""#));
+        // A virtual camera: a v4l2loopback device, which is what OBS writes
+        // to, and a node a program makes itself.
+        assert!(listed(&format!(
+            r#"{v4l2}, "api.v4l2.cap.driver": "v4l2 loopback",
+               "node.nick": "OBS Virtual Camera""#
+        )));
+        assert!(listed(r#", "media.role": "Camera""#));
+        // A screen cast of the wlroots or the Hyprland portal has the class
+        // and neither property, as has any node that does not say.
+        assert!(!listed(r#", "media.name": "xdph-streaming-Ab12Cd""#));
+        assert!(!listed(""));
+        assert!(!listed(r#", "media.role": "Screen""#));
+        assert!(!listed(r#", "device.api": "alsa""#));
     }
 
     #[test]

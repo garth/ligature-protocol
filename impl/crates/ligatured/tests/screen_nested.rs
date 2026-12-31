@@ -234,7 +234,7 @@ async fn a_nested_compositor_s_output_is_shared_encoded_and_decodes() {
             }
             Ok(Some(Viewed::Audio { bytes, .. })) => {
                 assert!(!bytes.is_empty(), "a packet of sound has bytes");
-                ogg.extend(sound.packet(&bytes));
+                ogg.extend(sound.packet(&bytes).expect("a packet within the limit"));
                 packets += 1;
             }
             other => panic!("expected a frame, got {other:?}"),

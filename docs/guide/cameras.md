@@ -19,6 +19,10 @@ lpctl camera list "Pixel 8 Pro"      # another device's
 Each line is a camera's id, its size, which way it faces and its name; the first is the one
 used when you name none. The device is named as `lpctl devices` shows it.
 
+A Linux machine lists the video sources that tell PipeWire they are cameras. A virtual camera
+made with `v4l2loopback`, as OBS makes its own, is one of them; start it before you list the
+cameras. Another program's screen cast is not listed.
+
 ## Watching a camera
 
 ```sh

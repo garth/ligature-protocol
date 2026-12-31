@@ -123,7 +123,7 @@ impl MacCamera {
                             tracing::info!(
                                 encoder = ?tools.0,
                                 sound = tools.1,
-                                cameras = ?cameras.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+                                cameras = ?cameras.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
                                 "camera sharing probed"
                             );
                         }

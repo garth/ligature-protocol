@@ -741,6 +741,25 @@ async fn a_cast_is_offered_taken_and_runs_with_sound() {
     })
     .await;
 
+    // A packet over the limit is dropped, a page hidden in it or not, and the
+    // share goes on; the largest one within it arrives whole.
+    let most = ligatured::screen::ogg::MAX_PACKET_BYTES;
+    let mut hidden = vec![0xfc; 255];
+    hidden.extend(
+        ligatured::screen::ogg::Writer::new(9)
+            .packet(b"mine")
+            .unwrap(),
+    );
+    hidden.resize(65_280, 0);
+    for (at, bytes) in [
+        (41_000, vec![7; most + 1]),
+        (61_000, hidden),
+        (81_000, vec![7; most]),
+    ] {
+        assert!(p.capture.emit_audio("w-1", AudioPacket { at, bytes }));
+    }
+    assert_eq!(next_audio(&mut watching).await, (4, 81_000, vec![7; most]));
+
     // The receiver stops: the caster hears `viewer`.
     watching.control.send(ShareControl::Stop).unwrap();
     assert_eq!(stopped_with(&mut watching).await, StopReason::Viewer);

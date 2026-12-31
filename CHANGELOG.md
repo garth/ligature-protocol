@@ -97,6 +97,11 @@ release workflow publishes the section as the release notes with the installers.
   the click could land on the wrong display before.
 - `lpctl screen status` and `lpctl camera status` list every share a device receives, also
   when two of them name the same source.
+- The log names an offered window, display or camera by its id and kind, and a Mac's cameras by
+  their ids. It used to hold their names, such as a window's title.
+- On Linux the camera list holds only the PipeWire video sources that say they are cameras,
+  virtual cameras among them, and only those can be opened. It used to hold every video source,
+  which could include another program's screen cast.
 
 ### Security
 
@@ -113,6 +118,8 @@ release workflow publishes the section as the release notes with the installers.
 - The trust store's bundled SQLite is 3.55.0, through rusqlite 0.44, up from 3.53.2; 3.54.0
   fixed CVE-2026-119375 (RUSTSEC-2026-0459). rustix is 1.1.7, up from 1.1.5; 1.1.6 fixed
   RUSTSEC-2026-0486 (LP-215, #1, #17).
+- A packet of a share's sound larger than 61,440 bytes is dropped by the device that receives
+  it, and is never written to the player. Ligature's own sound is far below that.
 
 ## [0.2.0-alpha] - 2026-11-08
 

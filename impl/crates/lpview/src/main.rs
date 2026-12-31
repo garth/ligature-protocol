@@ -859,7 +859,8 @@ async fn run_share(
             }
             if let Some(packet) = &event.audio
                 && let Some((_, stdin, writer)) = sound.as_mut()
-                && stdin.write_all(&writer.packet(&packet.bytes.0)).is_err()
+                && let Some(page) = writer.packet(&packet.bytes.0)
+                && stdin.write_all(&page).is_err()
             {
                 eprintln!("lpview: the sound player went away");
                 sound = None;
